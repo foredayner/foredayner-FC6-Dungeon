@@ -1,13 +1,18 @@
 console.info("[FC6-Dungeon] dungeon.js loaded");
 
-// FC6-Dungeon, first test: a short Slay-the-Spire style run.
-//   /dungeon              start a run with a random seed
-//   /dungeon seed <n>     start a run with seed n (same seed = same map, rooms and room types)
-//   /dungeon map          show the map
-//   /dungeon leave        give up and go home
-// The map is made from the seed when you enter, and every room is built at once in the dungeon dimension
-// (fc6dungeon:dungeon, an empty void). Rooms stand apart; the doors of a cleared room teleport you to the next room.
-// Mobs and rewards are rolled anew every run, so a good seed cannot be farmed.
+// FC6-Dungeon: a short Slay-the-Spire style run, alone or as a party.
+//   /dungeon                   start a run with a random seed (alone, or as party leader with the whole party)
+//   /dungeon seed <n>          start with seed n (same seed = same map, rooms and room types)
+//   /dungeon map               show the map
+//   /dungeon leave             leave the run (the others go on)
+//   /dungeon invite <player>   invite a player to your party (you become the leader)
+//   /dungeon accept            join the party that invited you
+//   /dungeon party             show your party
+//   /dungeon party leave       leave your party
+// The map is made from the seed when the run starts, and every room is built at once in the dungeon dimension
+// (fc6dungeon:dungeon, an empty void). Rooms stand apart. When a room is cleared its doors open; when every
+// player of the run stands in a door, a countdown starts and everyone moves to the room behind the door most of
+// them stand in (a tie is broken at random). Mobs and rewards are rolled anew every run.
 //
 // Everything is in this one file on purpose: KubeJS server scripts cannot write to `global`, and keeping the
 // state, helpers and events together avoids name clashes between script files.
@@ -56,6 +61,15 @@ const DG = {
     altar: "minecraft:chests/simple_dungeon",
   },
   altarDamage: 6, // the blood altar event costs 3 hearts
+  // party
+  maxPartySize: 4,
+  inviteSeconds: 60, // an invite runs out after this
+  countdownSeconds: 5, // everyone stands in a door -> this many seconds -> everyone moves
+  // more players, more mobs: count x (1 + mobsPerExtraPlayer x (players - 1)), boss health likewise
+  mobsPerExtraPlayer: 0.5,
+  bossHealthPerExtraPlayer: 0.6,
+  // reward chests: Lootr chests give every player their own loot (a plain chest when Lootr is missing)
+  chestBlock: "lootr:lootr_chest",
 };
 
 const DG_TYPE = {
@@ -230,25 +244,6 @@ const dgText = (text, color) => {
 const dgIsDungeon = (level) => String(level.dimension) === DG.dimension;
 
 // =====================================================================================================
-// State: runs are kept in the server's persistent data, so they survive /reload and restarts
-// =====================================================================================================
-let dgCache = null;
-
-const dgData = (server) => {
-  if (!dgCache) {
-    let raw = String(server.persistentData.getString("fc6dungeon"));
-    dgCache = raw ? JSON.parse(raw) : { freeSlots: [], nextSlot: 0, runs: {} };
-  }
-  return dgCache;
-};
-
-const dgSave = (server) => server.persistentData.putString("fc6dungeon", JSON.stringify(dgData(server)));
-
-const dgRunOf = (player) => dgData(player.server).runs[String(player.getUUID())] || null;
-
-const dgTag = (run, node) => `fc6dg_${run.slot}_${node.id}`;
-
-// =====================================================================================================
 // Building
 // =====================================================================================================
 
@@ -325,6 +320,77 @@ const dgLivingMobs = (level, run, node) => {
 };
 
 // =====================================================================================================
+// State
+// Runs are kept in the server's persistent data, so they survive /reload and restarts.
+// Parties, invites and countdowns live in memory only: they end on /reload or restart.
+// =====================================================================================================
+const $DgUUID = Java.loadClass("java.util.UUID");
+const $DgEntityArg = Java.loadClass("net.minecraft.commands.arguments.EntityArgument");
+
+let dgCache = null;
+
+const dgData = (server) => {
+  if (!dgCache) {
+    let raw = String(server.persistentData.getString("fc6dungeon"));
+    dgCache = raw ? JSON.parse(raw) : {};
+    if (!dgCache.freeSlots) dgCache.freeSlots = [];
+    if (!dgCache.nextSlot) dgCache.nextSlot = 0;
+    if (!dgCache.runs) dgCache.runs = {}; // run id -> run
+    if (!dgCache.players) dgCache.players = {}; // player uuid -> run id (players still in their run)
+    // runs saved by the first (solo) test version have no member list: forget them
+    Object.keys(dgCache.runs).forEach((id) => {
+      if (!dgCache.runs[id].members) delete dgCache.runs[id];
+    });
+  }
+  return dgCache;
+};
+
+const dgSave = (server) => server.persistentData.putString("fc6dungeon", JSON.stringify(dgData(server)));
+
+const dgKey = (player) => String(player.getUUID());
+
+const dgRunOf = (player) => {
+  let data = dgData(player.server);
+  let id = data.players[dgKey(player)];
+  return id === undefined ? null : data.runs[id] || null;
+};
+
+const dgTag = (run, node) => `fc6dg_${run.slot}_${node.id}`;
+
+/** The online player with this uuid, or null. */
+const dgPlayer = (server, key) => server.getPlayerList().getPlayer($DgUUID.fromString(key));
+
+/** Players of a run who are online, alive and in the dungeon: the "n" of "n/n". */
+const dgActivePlayers = (server, run) => {
+  let list = [];
+  run.members.forEach((key) => {
+    let p = dgPlayer(server, key);
+    if (p && p.isAlive() && dgIsDungeon(p.level)) list.push(p);
+  });
+  return list;
+};
+
+// parties: leader uuid -> [member uuids, leader first]; invites: invited uuid -> { leader, until (tick) }
+const dgParties = {};
+const dgInvites = {};
+let dgTicks = 0;
+const dgCountdowns = {}; // run id -> ticks left
+
+const dgPartyOf = (key) => {
+  for (let leader in dgParties) if (dgParties[leader].indexOf(key) !== -1) return dgParties[leader];
+  return null;
+};
+
+const dgLeavePartyKey = (key) => {
+  let party = dgPartyOf(key);
+  if (!party) return;
+  let leader = party[0];
+  party.splice(party.indexOf(key), 1);
+  delete dgParties[leader];
+  if (party.length > 1) dgParties[party[0]] = party; // the next member leads
+};
+
+// =====================================================================================================
 // Mobs and rewards
 // =====================================================================================================
 
@@ -346,7 +412,10 @@ const dgItem = (id) => (id ? `{id:"${id}",count:1}` : "{}");
 const dgSummon = (server, level, run, node, mob, extra) => {
   let spot = dgSpawnSpot(level, run, node);
   let nbt = [`Tags:["fc6dg","${dgTag(run, node)}"]`, "PersistenceRequired:1b"];
-  if (mob.health) nbt.push(`Health:${mob.health}f`, `attributes:[{id:"minecraft:generic.max_health",base:${mob.health}d}]`);
+  if (mob.health) {
+    let health = Math.round(mob.health);
+    nbt.push(`Health:${health}f`, `attributes:[{id:"minecraft:generic.max_health",base:${health}d}]`);
+  }
   if (mob.hand) nbt.push(`HandItems:[${dgItem(mob.hand)},{}]`, "HandDropChances:[0f,0f]");
   if (mob.armor) {
     let a = mob.armor;
@@ -359,37 +428,52 @@ const dgSummon = (server, level, run, node, mob, extra) => {
   dgCommand(server, `summon ${mob.id} ${spot.x} ${spot.y} ${spot.z} {${nbt.join(",")}}`);
 };
 
+let dgChestId = null;
+/** Lootr chest when Lootr is installed, else a plain chest. */
+const dgChestBlock = () => {
+  if (!dgChestId) dgChestId = $DgRegistries.BLOCK.containsKey($DgRL.parse(DG.chestBlock)) ? DG.chestBlock : "minecraft:chest";
+  return dgChestId;
+};
+
 const dgChest = (server, run, node, lootTable) => {
   let o = dgRoomOrigin(run, node);
   let x = o.x + Math.floor(node.w / 2);
   let z = o.z + Math.floor(node.l / 2);
-  dgCommand(server, `setblock ${x} ${o.y + 1} ${z} minecraft:chest[facing=west]{LootTable:"${lootTable}"}`);
+  dgCommand(server, `setblock ${x} ${o.y + 1} ${z} ${dgChestBlock()}[facing=west]{LootTable:"${lootTable}"}`);
 };
 
-/** Fills a room when its player arrives. Returns true when the room has nothing to fight. */
-const dgPopulate = (server, level, run, node) => {
+/** 1 for one player, more for a party (see mobsPerExtraPlayer). */
+const dgScale = (players, perExtra) => 1 + perExtra * Math.max(0, players - 1);
+
+/** Fills a room when the run arrives. Returns true when the room has nothing to fight. */
+const dgPopulate = (server, level, run, node, players) => {
+  let mobScale = dgScale(players, DG.mobsPerExtraPlayer);
   if (node.type === "combat") {
     let lo = DG.combatCount[0];
     let hi = DG.combatCount[1];
-    let count = Math.round(lo + ((hi - lo) * node.column) / Math.max(1, DG.columns - 2));
+    let base = lo + ((hi - lo) * node.column) / Math.max(1, DG.columns - 2);
+    let count = Math.round(base * mobScale);
     for (let i = 0; i < count; i++) dgSummon(server, level, run, node, DG.combatMobs[Math.floor(Math.random() * DG.combatMobs.length)]);
     return false;
   }
   if (node.type === "elite") {
-    DG.eliteMobs.forEach((mob) => dgSummon(server, level, run, node, mob));
+    let count = Math.round(DG.eliteMobs.length * mobScale);
+    for (let i = 0; i < count; i++) dgSummon(server, level, run, node, DG.eliteMobs[i % DG.eliteMobs.length]);
     return false;
   }
   if (node.type === "boss") {
     let b = DG.boss;
-    dgSummon(server, level, run, node, b, `CustomName:'"${b.name}"',CustomNameVisible:1b,Glowing:1b`);
-    DG.bossMinions.forEach((mob) => dgSummon(server, level, run, node, mob));
+    let boss = { id: b.id, health: b.health * dgScale(players, DG.bossHealthPerExtraPlayer) };
+    dgSummon(server, level, run, node, boss, `CustomName:'"${b.name}"',CustomNameVisible:1b,Glowing:1b`);
+    let minions = Math.round(DG.bossMinions.length * mobScale);
+    for (let i = 0; i < minions; i++) dgSummon(server, level, run, node, DG.bossMinions[i % DG.bossMinions.length]);
     return false;
   }
   if (node.type === "treasure") {
     dgChest(server, run, node, DG.loot.treasure);
     return true;
   }
-  // event: an altar (blood for loot) or a spring (full heal) in the middle of the room
+  // event: an altar (blood for loot) or a spring (full heal) in the middle of the room, once per player
   let o = dgRoomOrigin(run, node);
   let block = node.event === "altar" ? "minecraft:crying_obsidian" : "minecraft:water_cauldron[level=3]";
   dgCommand(server, `setblock ${o.x + Math.floor(node.w / 2)} ${o.y + 1} ${o.z + Math.floor(node.l / 2)} ${block}`);
@@ -401,6 +485,18 @@ const dgPopulate = (server, level, run, node) => {
 // =====================================================================================================
 
 const dgSay = (player, text, color) => player.tell(dgText(text, color));
+
+/** Tells every online member of a run. */
+const dgTellRun = (server, run, text, color) => {
+  run.members.forEach((key) => {
+    let p = dgPlayer(server, key);
+    if (p) dgSay(p, text, color);
+  });
+};
+
+const dgActionBarRun = (server, run, text, color) => {
+  dgActivePlayers(server, run).forEach((p) => p.setStatusMessage(dgText(text, color)));
+};
 
 const dgShowMap = (player, run) => {
   let nodes = run.map.nodes;
@@ -433,28 +529,42 @@ const dgShowMap = (player, run) => {
   }
 };
 
-/** Sends a player into a room and fills it. */
-const dgEnterRoom = (player, run, nodeId) => {
-  let server = player.server;
+const dgShowMapRun = (server, run) => {
+  dgActivePlayers(server, run).forEach((p) => dgShowMap(p, run));
+};
+
+/** Puts a player at the entry of the current room, facing the doors. */
+const dgPlaceInRoom = (server, player, run) => {
+  let node = run.map.nodes[run.current];
+  let o = dgRoomOrigin(run, node);
+  player.teleportTo(server.getLevel(DG.dimension), o.x + 2.5, o.y + 1, o.z + Math.floor(node.l / 2) + 0.5, [], -90.0, 0.0);
+};
+
+/** Moves the run (everyone in it) into a room and fills it. */
+const dgEnterRoom = (server, run, nodeId, players) => {
   let level = server.getLevel(DG.dimension);
   let node = run.map.nodes[nodeId];
-  let o = dgRoomOrigin(run, node);
   run.current = nodeId;
   run.visited.push(nodeId);
   run.open = false;
-  player.teleportTo(level, o.x + 2.5, o.y + 1, o.z + Math.floor(node.l / 2) + 0.5, [], -90.0, 0.0);
-  let peaceful = dgPopulate(server, level, run, node);
+  delete dgCountdowns[run.id];
+  players.forEach((p) => dgPlaceInRoom(server, p, run));
+  let peaceful = dgPopulate(server, level, run, node, players.length);
   dgSave(server);
-  player.setStatusMessage(dgText(`${node.column + 1}번째 방: ${DG_TYPE[node.type].name}`, DG_TYPE[node.type].color));
+  dgActionBarRun(server, run, `${node.column + 1}번째 방: ${DG_TYPE[node.type].name}`, DG_TYPE[node.type].color);
   if (node.type === "event") {
-    dgSay(player, node.event === "altar" ? "피의 제단: 우클릭하면 체력을 바치고 보상을 받습니다." : "회복의 샘: 우클릭하면 체력이 모두 회복됩니다.", "aqua");
+    dgTellRun(
+      server,
+      run,
+      node.event === "altar" ? "피의 제단: 우클릭하면 체력을 바치고 보상을 받습니다(한 사람당 한 번)." : "회복의 샘: 우클릭하면 체력이 모두 회복됩니다(한 사람당 한 번).",
+      "aqua"
+    );
   }
-  if (peaceful) dgOpenDoors(player, run);
+  if (peaceful) dgOpenDoors(server, run);
 };
 
 /** Opens the exit doors of the current room (and gives the elite / boss reward). */
-const dgOpenDoors = (player, run) => {
-  let server = player.server;
+const dgOpenDoors = (server, run) => {
   let level = server.getLevel(DG.dimension);
   let node = run.map.nodes[run.current];
   let o = dgRoomOrigin(run, node);
@@ -465,63 +575,90 @@ const dgOpenDoors = (player, run) => {
   if (node.type === "elite") dgChest(server, run, node, DG.loot.elite);
   if (node.type === "boss") {
     dgChest(server, run, node, DG.loot.boss);
-    dgSay(player, "보스를 쓰러뜨렸습니다! 보상을 챙기고 동쪽의 귀환 문으로 나가세요.", "gold");
+    dgTellRun(server, run, "보스를 쓰러뜨렸습니다! 보상을 챙기고 모두 동쪽의 귀환 문으로 들어가세요.", "gold");
   } else if (node.type === "combat" || node.type === "elite") {
-    dgSay(player, "방을 정리했습니다. 동쪽 문이 열렸습니다.", "green");
+    dgTellRun(server, run, "방을 정리했습니다. 동쪽 문이 열렸습니다. 모두 문에 들어가면 출발합니다.", "green");
   }
   dgSave(server);
-  dgShowMap(player, run);
+  dgShowMapRun(server, run);
 };
 
-/** Builds a run for a player and sends them to the first room. */
+/** Builds a run for a player (and their party) and sends everyone to the first room. */
 const dgStart = (player, seed) => {
   let server = player.server;
   let data = dgData(server);
-  let key = String(player.getUUID());
-  if (data.runs[key]) {
-    dgSay(player, "이미 던전 안에 있습니다. /dungeon leave 로 포기할 수 있습니다.", "red");
+  let key = dgKey(player);
+  let party = dgPartyOf(key);
+  if (party && party[0] !== key) {
+    dgSay(player, "파티장만 던전을 시작할 수 있습니다.", "red");
     return 0;
   }
-  if (dgIsDungeon(player.level)) {
-    dgSay(player, "던전 차원 안에서는 시작할 수 없습니다.", "red");
+  let keys = party ? party.slice() : [key];
+  let players = [];
+  let problems = [];
+  keys.forEach((k) => {
+    let p = dgPlayer(server, k);
+    if (!p) return; // offline party members stay behind
+    if (data.players[k] !== undefined) problems.push(`${p.username}: 이미 던전 안에 있음`);
+    else if (dgIsDungeon(p.level)) problems.push(`${p.username}: 던전 차원 안에 있음`);
+    else players.push(p);
+  });
+  if (problems.length > 0) {
+    dgSay(player, `시작할 수 없습니다. ${problems.join(", ")}`, "red");
     return 0;
   }
   let slot = data.freeSlots.length > 0 ? data.freeSlots.shift() : data.nextSlot++;
   let run = {
-    player: key,
+    id: `run${slot}`,
     slot: slot,
     originX: slot * DG.slotSpacing,
     originZ: 0,
     map: dgGenerateMap(seed),
+    members: [], // players still in the run (dead or leaving players are removed)
+    homes: {}, // uuid -> where they came from
     current: 0,
     visited: [],
     open: false,
-    eventUsed: false,
-    home: {
-      dimension: String(player.level.dimension),
-      x: player.x,
-      y: player.y,
-      z: player.z,
-      yRot: player.yRot,
-      xRot: player.xRot,
-    },
+    eventUsed: {}, // uuid -> node id of the event room they used
   };
-  data.runs[key] = run;
-  dgSay(player, `던전을 만드는 중... (시드 ${seed})`, "yellow");
+  players.forEach((p) => {
+    let k = dgKey(p);
+    run.members.push(k);
+    run.homes[k] = { dimension: String(p.level.dimension), x: p.x, y: p.y, z: p.z, yRot: p.yRot, xRot: p.xRot };
+    data.players[k] = run.id;
+    dgSay(p, `던전을 만드는 중... (시드 ${seed}, ${players.length}명)`, "yellow");
+  });
+  data.runs[run.id] = run;
   let level = server.getLevel(DG.dimension);
   run.map.nodes.forEach((node) => dgBuildRoom(level, run, node));
-  dgEnterRoom(player, run, 0);
-  dgShowMap(player, run);
+  dgEnterRoom(server, run, 0, players);
+  dgShowMapRun(server, run);
   return 1;
 };
 
-/** Ends a run: clears its rooms and mobs, frees its slot and (unless dead) sends the player home. */
-const dgEnd = (player, reason) => {
-  let server = player.server;
+/** Sends one player home (where they came from). */
+const dgSendHome = (server, player, run) => {
+  let home = run.homes[dgKey(player)];
+  let level = home ? server.getLevel(home.dimension) : null;
+  if (!home || !level) {
+    let spawn = server.overworld().getSharedSpawnPos();
+    player.teleportTo(server.overworld(), spawn.x + 0.5, spawn.y, spawn.z + 0.5, [], 0.0, 0.0);
+    return;
+  }
+  player.teleportTo(level, home.x, home.y, home.z, [], home.yRot, home.xRot);
+};
+
+/** Ends a run: sends whoever is still in it home, clears its rooms and mobs and frees its slot. */
+const dgEndRun = (server, run, reason) => {
   let data = dgData(server);
-  let key = String(player.getUUID());
-  let run = data.runs[key];
-  if (!run) return false;
+  run.members.forEach((key) => {
+    let p = dgPlayer(server, key);
+    if (p && dgIsDungeon(p.level) && p.isAlive()) {
+      dgSendHome(server, p, run);
+      dgSay(p, reason === "cleared" ? "던전 클리어!" : "던전이 끝났습니다.", reason === "cleared" ? "gold" : "gray");
+    }
+    delete data.players[key];
+  });
   let level = server.getLevel(DG.dimension);
   let entities = level.getEntitiesOfClass($DgEntity, dgRunBox(run));
   for (let i = 0; i < entities.size(); i++) {
@@ -529,39 +666,110 @@ const dgEnd = (player, reason) => {
     if (!e.isPlayer()) e.discard();
   }
   run.map.nodes.forEach((node) => dgClearRoom(level, run, node));
-  delete data.runs[key];
+  delete data.runs[run.id];
+  delete dgCountdowns[run.id];
   data.freeSlots.push(run.slot);
   dgSave(server);
-  if (reason !== "dead") {
-    let home = server.getLevel(run.home.dimension) || server.overworld();
-    player.teleportTo(home, run.home.x, run.home.y, run.home.z, [], run.home.yRot, run.home.xRot);
+};
+
+/** Takes one player out of their run ("leave" or "dead"). The run ends when nobody is left. */
+const dgDropPlayer = (player, reason) => {
+  let server = player.server;
+  let data = dgData(server);
+  let run = dgRunOf(player);
+  if (!run) return false;
+  let key = dgKey(player);
+  run.members.splice(run.members.indexOf(key), 1);
+  delete data.players[key];
+  if (reason === "dead") {
+    dgSay(player, "던전에서 쓰러져 탈락했습니다.", "red");
+    dgTellRun(server, run, `${player.username}님이 쓰러져 탈락했습니다.`, "red");
+  } else {
+    dgSendHome(server, player, run);
+    dgSay(player, "던전에서 나왔습니다.", "gray");
+    dgTellRun(server, run, `${player.username}님이 던전에서 나갔습니다.`, "gray");
   }
-  if (reason === "cleared") dgSay(player, "던전 클리어!", "gold");
-  else if (reason === "dead") dgSay(player, "던전에서 쓰러졌습니다. 이번 도전은 실패입니다.", "red");
-  else dgSay(player, "던전을 포기하고 돌아왔습니다.", "gray");
+  if (run.members.length === 0) {
+    dgEndRun(server, run, "failed");
+    if (reason === "dead") dgSay(player, "파티가 모두 쓰러져 이번 도전은 실패입니다.", "red");
+  } else dgSave(server);
   return true;
+};
+
+/** Every 5 ticks for every run: cleared room? everyone in a door? countdown. */
+const dgUpdateRun = (server, run) => {
+  let players = dgActivePlayers(server, run);
+  if (players.length === 0) return; // everyone offline: the run waits
+  let level = server.getLevel(DG.dimension);
+  let node = run.map.nodes[run.current];
+  if (!run.open) {
+    if (dgTicks % 20 === 0 && dgLivingMobs(level, run, node) === 0) dgOpenDoors(server, run);
+    return;
+  }
+  let o = dgRoomOrigin(run, node);
+  let doors = dgDoors(run, node);
+  let votes = doors.map(() => 0);
+  let inDoor = 0;
+  players.forEach((p) => {
+    let bx = Math.floor(p.x);
+    let by = Math.floor(p.y);
+    let bz = Math.floor(p.z);
+    if (by < o.y + 1 || by > o.y + 3) return;
+    for (let i = 0; i < doors.length; i++) {
+      if (bx >= doors[i].x && (bz === doors[i].z || bz === doors[i].z + 1)) {
+        votes[i]++;
+        inDoor++;
+        return;
+      }
+    }
+  });
+  let n = players.length;
+  if (inDoor < n) {
+    if (dgCountdowns[run.id] !== undefined) {
+      delete dgCountdowns[run.id];
+      dgActionBarRun(server, run, "카운트다운 취소", "red");
+    } else if (inDoor > 0) {
+      dgActionBarRun(server, run, `${inDoor}/${n}명 입장 대기중`, "yellow");
+    }
+    return;
+  }
+  // everyone is in a door
+  if (dgCountdowns[run.id] === undefined) dgCountdowns[run.id] = DG.countdownSeconds * 20;
+  let left = dgCountdowns[run.id];
+  if (left > 0) {
+    dgActionBarRun(server, run, `${n}/${n}명 입장 완료 — ${Math.ceil(left / 20)}초 후 출발`, "green");
+    dgCountdowns[run.id] = left - 5;
+    return;
+  }
+  delete dgCountdowns[run.id];
+  let best = Math.max.apply(null, votes);
+  let ties = [];
+  for (let i = 0; i < doors.length; i++) if (votes[i] === best) ties.push(i);
+  let door = doors[ties[Math.floor(Math.random() * ties.length)]];
+  if (door.target === -1) dgEndRun(server, run, "cleared");
+  else dgEnterRoom(server, run, door.target, players);
 };
 
 // =====================================================================================================
 // Events
 // =====================================================================================================
 
+const dgOnlyPlayer = (ctx) => ctx.source.getPlayerOrException();
+
 ServerEvents.commandRegistry((e) => {
   const { commands: Commands } = e;
   e.register(
     Commands.literal("dungeon")
       .requires((source) => source.hasPermission(0))
-      .executes((ctx) => dgStart(ctx.source.getPlayerOrException(), Math.floor(Math.random() * 2147483646) + 1))
+      .executes((ctx) => dgStart(dgOnlyPlayer(ctx), Math.floor(Math.random() * 2147483646) + 1))
       .then(
         Commands.literal("seed").then(
-          Commands.argument("seed", $DgIntArg.integer(1)).executes((ctx) =>
-            dgStart(ctx.source.getPlayerOrException(), $DgIntArg.getInteger(ctx, "seed"))
-          )
+          Commands.argument("seed", $DgIntArg.integer(1)).executes((ctx) => dgStart(dgOnlyPlayer(ctx), $DgIntArg.getInteger(ctx, "seed")))
         )
       )
       .then(
         Commands.literal("map").executes((ctx) => {
-          let player = ctx.source.getPlayerOrException();
+          let player = dgOnlyPlayer(ctx);
           let run = dgRunOf(player);
           if (!run) {
             dgSay(player, "던전 안에 있지 않습니다.", "red");
@@ -573,48 +781,122 @@ ServerEvents.commandRegistry((e) => {
       )
       .then(
         Commands.literal("leave").executes((ctx) => {
-          let player = ctx.source.getPlayerOrException();
-          if (!dgEnd(player, "leave")) {
+          let player = dgOnlyPlayer(ctx);
+          if (!dgDropPlayer(player, "leave")) {
             dgSay(player, "던전 안에 있지 않습니다.", "red");
             return 0;
           }
           return 1;
         })
       )
+      .then(
+        Commands.literal("invite").then(
+          Commands.argument("player", $DgEntityArg.player()).executes((ctx) => {
+            let player = dgOnlyPlayer(ctx);
+            let target = $DgEntityArg.getPlayer(ctx, "player");
+            let key = dgKey(player);
+            let targetKey = dgKey(target);
+            if (targetKey === key) return 0;
+            let party = dgPartyOf(key);
+            if (party && party[0] !== key) {
+              dgSay(player, "파티장만 초대할 수 있습니다.", "red");
+              return 0;
+            }
+            if (dgPartyOf(targetKey)) {
+              dgSay(player, `${target.username}님은 이미 다른 파티에 있습니다.`, "red");
+              return 0;
+            }
+            if (party && party.length >= DG.maxPartySize) {
+              dgSay(player, `파티는 최대 ${DG.maxPartySize}명입니다.`, "red");
+              return 0;
+            }
+            dgInvites[targetKey] = { leader: key, until: dgTicks + DG.inviteSeconds * 20 };
+            dgSay(player, `${target.username}님을 파티에 초대했습니다.`, "green");
+            dgSay(target, `${player.username}님이 던전 파티에 초대했습니다. /dungeon accept 로 참가합니다(${DG.inviteSeconds}초).`, "yellow");
+            return 1;
+          })
+        )
+      )
+      .then(
+        Commands.literal("accept").executes((ctx) => {
+          let player = dgOnlyPlayer(ctx);
+          let key = dgKey(player);
+          let invite = dgInvites[key];
+          delete dgInvites[key];
+          if (!invite || invite.until < dgTicks) {
+            dgSay(player, "받은 초대가 없거나 시간이 지났습니다.", "red");
+            return 0;
+          }
+          if (dgPartyOf(key)) {
+            dgSay(player, "이미 파티에 있습니다. /dungeon party leave 로 먼저 나가세요.", "red");
+            return 0;
+          }
+          let party = dgParties[invite.leader];
+          if (!party) {
+            if (dgPartyOf(invite.leader)) {
+              dgSay(player, "초대한 사람이 다른 파티에 들어갔습니다.", "red");
+              return 0;
+            }
+            party = dgParties[invite.leader] = [invite.leader];
+          }
+          if (party.length >= DG.maxPartySize) {
+            dgSay(player, "파티가 가득 찼습니다.", "red");
+            return 0;
+          }
+          party.push(key);
+          party.forEach((k) => {
+            let p = dgPlayer(player.server, k);
+            if (p) dgSay(p, `${player.username}님이 파티에 참가했습니다. (${party.length}/${DG.maxPartySize})`, "green");
+          });
+          return 1;
+        })
+      )
+      .then(
+        Commands.literal("party")
+          .executes((ctx) => {
+            let player = dgOnlyPlayer(ctx);
+            let party = dgPartyOf(dgKey(player));
+            if (!party) {
+              dgSay(player, "파티가 없습니다. /dungeon invite <이름> 으로 만듭니다.", "gray");
+              return 0;
+            }
+            let names = party.map((k, i) => {
+              let p = dgPlayer(player.server, k);
+              return (p ? p.username : "(접속 안 함)") + (i === 0 ? "(파티장)" : "");
+            });
+            dgSay(player, `파티: ${names.join(", ")}`, "yellow");
+            return 1;
+          })
+          .then(
+            Commands.literal("leave").executes((ctx) => {
+              let player = dgOnlyPlayer(ctx);
+              let key = dgKey(player);
+              let party = dgPartyOf(key);
+              if (!party) return 0;
+              dgLeavePartyKey(key);
+              dgSay(player, "파티에서 나왔습니다.", "gray");
+              party.forEach((k) => {
+                let p = dgPlayer(player.server, k);
+                if (p) dgSay(p, `${player.username}님이 파티에서 나갔습니다.`, "gray");
+              });
+              return 1;
+            })
+          )
+      )
   );
 });
 
-// Room cleared? Walked through an open door?
-PlayerEvents.tick((e) => {
-  const player = e.player;
-  if (player.age % 5 !== 0 || !dgIsDungeon(player.level)) return;
-  let run = dgRunOf(player);
-  if (!run) return;
-  let node = run.map.nodes[run.current];
-  let level = player.level;
-  if (!run.open) {
-    if (player.age % 20 === 0 && (node.type === "combat" || node.type === "elite" || node.type === "boss") && dgLivingMobs(level, run, node) === 0) {
-      dgOpenDoors(player, run);
-    }
-    return;
-  }
-  let bx = Math.floor(player.x);
-  let by = Math.floor(player.y);
-  let bz = Math.floor(player.z);
-  let o = dgRoomOrigin(run, node);
-  if (by < o.y + 1 || by > o.y + 3) return;
-  let doors = dgDoors(run, node);
-  for (let i = 0; i < doors.length; i++) {
-    let door = doors[i];
-    if (bx >= door.x && (bz === door.z || bz === door.z + 1)) {
-      if (door.target === -1) dgEnd(player, "cleared");
-      else dgEnterRoom(player, run, door.target);
-      return;
-    }
-  }
+ServerEvents.tick((e) => {
+  dgTicks++;
+  if (dgTicks % 5 !== 0) return;
+  let server = e.server;
+  let runs = dgData(server).runs;
+  Object.keys(runs).forEach((id) => {
+    if (runs[id]) dgUpdateRun(server, runs[id]);
+  });
 });
 
-// Events: the altar and the spring work once per room.
+// Events: the altar and the spring work once per player.
 BlockEvents.rightClicked((e) => {
   const { player, block, level, hand } = e;
   if (String(hand) === "OFF_HAND" || !dgIsDungeon(level)) return;
@@ -625,11 +907,12 @@ BlockEvents.rightClicked((e) => {
   let o = dgRoomOrigin(run, node);
   if (block.x !== o.x + Math.floor(node.w / 2) || block.y !== o.y + 1 || block.z !== o.z + Math.floor(node.l / 2)) return;
   e.cancel();
-  if (run.eventUsed === node.id) {
+  let key = dgKey(player);
+  if (run.eventUsed[key] === node.id) {
     player.setStatusMessage(dgText("이미 사용했습니다.", "gray"));
     return;
   }
-  run.eventUsed = node.id;
+  run.eventUsed[key] = node.id;
   let server = player.server;
   if (node.event === "altar") {
     server.runCommandSilent(`damage ${player.username} ${DG.altarDamage} minecraft:magic`);
@@ -648,17 +931,30 @@ BlockEvents.broken((e) => {
   e.cancel();
 });
 
-// Dying ends the run; the player respawns at home as usual.
+// Dying takes a player out of the run; they respawn at home as usual. The run ends when nobody is left.
 EntityEvents.death((e) => {
   const entity = e.entity;
   if (!entity.isPlayer() || !dgIsDungeon(entity.level)) return;
-  dgEnd(entity, "dead");
+  dgDropPlayer(entity, "dead");
 });
 
-// Logged back in inside the dungeon without a run (it was ended while offline): go to the world spawn.
+// Logging back in: still in a run -> into the current room; in the dungeon without a run -> world spawn.
 PlayerEvents.loggedIn((e) => {
   const player = e.player;
-  if (!dgIsDungeon(player.level) || dgRunOf(player)) return;
+  let run = dgRunOf(player);
+  if (run) {
+    dgPlaceInRoom(player.server, player, run);
+    dgSay(player, "던전으로 돌아왔습니다.", "yellow");
+    return;
+  }
+  if (!dgIsDungeon(player.level)) return;
   let spawn = player.server.overworld().getSharedSpawnPos();
   player.teleportTo(player.server.overworld(), spawn.x + 0.5, spawn.y, spawn.z + 0.5, [], 0.0, 0.0);
+});
+
+// Leaving the server ends an open invite and takes you out of your party (not out of a running dungeon).
+PlayerEvents.loggedOut((e) => {
+  let key = dgKey(e.player);
+  delete dgInvites[key];
+  if (!dgRunOf(e.player)) dgLeavePartyKey(key);
 });
