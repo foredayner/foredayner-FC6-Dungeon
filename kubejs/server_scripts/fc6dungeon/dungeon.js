@@ -72,13 +72,23 @@ const DG = {
   chestBlock: "lootr:lootr_chest",
 };
 
+// name, chat colour, block over the door, icon on the hologram map, boss bar colour
 const DG_TYPE = {
-  combat: { name: "전투", color: "red", marker: "minecraft:red_wool" },
-  elite: { name: "정예", color: "light_purple", marker: "minecraft:purple_wool" },
-  treasure: { name: "보물", color: "gold", marker: "minecraft:gold_block" },
-  event: { name: "이벤트", color: "aqua", marker: "minecraft:light_blue_wool" },
-  boss: { name: "보스", color: "dark_red", marker: "minecraft:crying_obsidian" },
-  exit: { name: "귀환", color: "green", marker: "minecraft:emerald_block" },
+  combat: { name: "전투", color: "red", marker: "minecraft:red_wool", icon: "minecraft:iron_sword", bar: "red" },
+  elite: { name: "정예", color: "light_purple", marker: "minecraft:purple_wool", icon: "minecraft:wither_skeleton_skull", bar: "purple" },
+  treasure: { name: "보물", color: "gold", marker: "minecraft:gold_block", icon: "minecraft:chest", bar: "yellow" },
+  event: { name: "이벤트", color: "aqua", marker: "minecraft:light_blue_wool", icon: "minecraft:ender_eye", bar: "blue" },
+  boss: { name: "보스", color: "dark_red", marker: "minecraft:crying_obsidian", icon: "minecraft:dragon_head", bar: "white" },
+  exit: { name: "귀환", color: "green", marker: "minecraft:emerald_block", icon: "minecraft:emerald", bar: "green" },
+};
+
+// Hologram map on the west wall of every room (display entities, no mod needed)
+const DG_MAP = {
+  columnGap: 2.0, // blocks between two columns (left = column 1 for someone facing the wall)
+  rowY: [4.4, 3.2, 2.0], // height of the three rows above the floor
+  wallGap: 1.3, // distance from the west wall
+  iconScale: { normal: 0.6, next: 0.75, current: 0.9, visited: 0.45 },
+  line: { thickness: 0.06, normal: "minecraft:white_concrete", next: "minecraft:lime_concrete", taken: "minecraft:gold_block" },
 };
 
 // Block palettes: floor, wall, ceiling, light. Chosen by room type.
@@ -480,6 +490,121 @@ const dgPopulate = (server, level, run, node, players) => {
   return true;
 };
 
+
+// =====================================================================================================
+// Hologram map, door labels and boss bar
+// =====================================================================================================
+
+const dgDisplayTag = (run) => `fc6dg_disp_${run.slot}`;
+const dgPlayerTag = (run) => `fc6dg_in_${run.slot}`;
+const dgBarId = (run) => `fc6dungeon:run${run.slot}`;
+const dgNum = (v) => `${Math.round(v * 1000) / 1000}f`;
+const dgJsonText = (text, color) => JSON.stringify({ text: text, color: color });
+
+/** Where a node sits on the hologram map of a room (world coordinates). */
+const dgMapPoint = (run, roomNode, node) => {
+  let o = dgRoomOrigin(run, roomNode);
+  let ids = run.map.columns[node.column];
+  let rows = ids.length === 1 ? [1] : ids.length === 2 ? [0, 2] : [0, 1, 2];
+  let row = rows[ids.indexOf(node.id)];
+  let zc = o.z + roomNode.l / 2;
+  return {
+    x: o.x + DG_MAP.wallGap,
+    y: o.y + DG_MAP.rowY[row],
+    z: zc + ((DG.columns - 1) / 2 - node.column) * DG_MAP.columnGap, // facing west, +z is on the left
+  };
+};
+
+/**
+ * A thin bar of block display from a to b (both on the same x). The block model (0..1 cube) is scaled to
+ * thickness x thickness x length along z, then turned about the x axis so that z points from a to b.
+ */
+const dgLineNbt = (a, b, block, tags) => {
+  let dy = b.y - a.y;
+  let dz = b.z - a.z;
+  let length = Math.sqrt(dy * dy + dz * dz);
+  let angle = Math.atan2(-dy, dz); // rotation about x that takes +z to (0, dy, dz)
+  let t = DG_MAP.line.thickness;
+  let q = [Math.sin(angle / 2), 0, 0, Math.cos(angle / 2)];
+  let translation = [-t / 2, (-t / 2) * Math.cos(angle), (-t / 2) * Math.sin(angle)]; // centre the bar on the line
+  return (
+    `{block_state:{Name:"${block}"},brightness:{sky:15,block:15},Tags:[${tags}],` +
+    `transformation:{left_rotation:[${q.map(dgNum).join(",")}],right_rotation:[0f,0f,0f,1f],` +
+    `translation:[${translation.map(dgNum).join(",")}],scale:[${dgNum(t)},${dgNum(t)},${dgNum(length)}]}}`
+  );
+};
+
+/** Removes the map and door labels of a run (all rooms). */
+const dgClearDisplays = (server, run) => dgCommand(server, `kill @e[tag=${dgDisplayTag(run)}]`);
+
+/** Puts the hologram map on the west wall and a label over every exit door of the current room. */
+const dgShowDisplays = (server, run) => {
+  dgClearDisplays(server, run);
+  let nodes = run.map.nodes;
+  let room = nodes[run.current];
+  let o = dgRoomOrigin(run, room);
+  let tags = `"fc6dg","${dgDisplayTag(run)}"`;
+  // which links were taken: consecutive visited rooms
+  let taken = {};
+  for (let i = 1; i < run.visited.length; i++) taken[`${run.visited[i - 1]}_${run.visited[i]}`] = true;
+  // lines first, so the icons are drawn over them
+  nodes.forEach((from) => {
+    from.next.forEach((toId) => {
+      let a = dgMapPoint(run, room, from);
+      let b = dgMapPoint(run, room, nodes[toId]);
+      let block = taken[`${from.id}_${toId}`] ? DG_MAP.line.taken : from.id === run.current ? DG_MAP.line.next : DG_MAP.line.normal;
+      dgCommand(server, `summon minecraft:block_display ${a.x} ${a.y} ${a.z} ${dgLineNbt(a, b, block, tags)}`);
+    });
+  });
+  nodes.forEach((node) => {
+    let p = dgMapPoint(run, room, node);
+    let state = node.id === run.current ? "current" : room.next.indexOf(node.id) !== -1 ? "next" : run.visited.indexOf(node.id) !== -1 ? "visited" : "normal";
+    let scale = dgNum(DG_MAP.iconScale[state]);
+    let light = state === "visited" ? 5 : 15;
+    let glow = state === "current" ? ",Glowing:1b,glow_color_override:16776960" : "";
+    dgCommand(
+      server,
+      `summon minecraft:item_display ${p.x} ${p.y} ${p.z} {item:{id:"${DG_TYPE[node.type].icon}",count:1},billboard:"center",` +
+        `brightness:{sky:${light},block:${light}},Tags:[${tags}]${glow},transformation:{left_rotation:[0f,0f,0f,1f],` +
+        `right_rotation:[0f,0f,0f,1f],translation:[0f,0f,0f],scale:[${scale},${scale},${scale}]}}`
+    );
+  });
+  let title = dgJsonText(`던전 지도 (시드 ${run.map.seed}) · ${room.column + 1}/${DG.columns}`, "yellow");
+  dgCommand(
+    server,
+    `summon minecraft:text_display ${o.x + DG_MAP.wallGap} ${o.y + 5.2} ${o.z + room.l / 2} {text:'${title}',billboard:"center",Tags:[${tags}]}`
+  );
+  // labels over the exit doors
+  dgDoors(run, room).forEach((door) => {
+    let type = door.target === -1 ? DG_TYPE.exit : DG_TYPE[nodes[door.target].type];
+    let label = door.target === -1 ? type.name : `${type.name} (${nodes[door.target].column + 1}열)`;
+    dgCommand(
+      server,
+      `summon minecraft:text_display ${door.x - 0.4} ${o.y + 4.6} ${door.z + 1} {text:'${dgJsonText(label, type.color)}',billboard:"center",Tags:[${tags}]}`
+    );
+  });
+};
+
+/** Creates the boss bar of a run and shows it to its players. */
+const dgCreateBar = (server, run) => {
+  server.runCommandSilent(`bossbar add ${dgBarId(run)} ${dgJsonText("던전", "white")}`);
+  server.runCommandSilent(`bossbar set ${dgBarId(run)} max ${DG.columns}`);
+  dgBarPlayers(server, run);
+};
+
+/** Shows the boss bar to the players still in the run (they carry the run's tag). */
+const dgBarPlayers = (server, run) => server.runCommandSilent(`bossbar set ${dgBarId(run)} players @a[tag=${dgPlayerTag(run)}]`);
+
+const dgUpdateBar = (server, run) => {
+  let node = run.map.nodes[run.current];
+  let type = DG_TYPE[node.type];
+  server.runCommandSilent(`bossbar set ${dgBarId(run)} value ${node.column + 1}`);
+  server.runCommandSilent(`bossbar set ${dgBarId(run)} color ${type.bar}`);
+  server.runCommandSilent(`bossbar set ${dgBarId(run)} name ${dgJsonText(`던전 ${node.column + 1}/${DG.columns} — ${type.name}`, "white")}`);
+};
+
+const dgRemoveBar = (server, run) => server.runCommandSilent(`bossbar remove ${dgBarId(run)}`);
+
 // =====================================================================================================
 // Run flow
 // =====================================================================================================
@@ -550,6 +675,8 @@ const dgEnterRoom = (server, run, nodeId, players) => {
   delete dgCountdowns[run.id];
   players.forEach((p) => dgPlaceInRoom(server, p, run));
   let peaceful = dgPopulate(server, level, run, node, players.length);
+  dgShowDisplays(server, run);
+  dgUpdateBar(server, run);
   dgSave(server);
   dgActionBarRun(server, run, `${node.column + 1}번째 방: ${DG_TYPE[node.type].name}`, DG_TYPE[node.type].color);
   if (node.type === "event") {
@@ -629,6 +756,8 @@ const dgStart = (player, seed) => {
     dgSay(p, `던전을 만드는 중... (시드 ${seed}, ${players.length}명)`, "yellow");
   });
   data.runs[run.id] = run;
+  players.forEach((p) => p.addTag(dgPlayerTag(run)));
+  dgCreateBar(server, run);
   let level = server.getLevel(DG.dimension);
   run.map.nodes.forEach((node) => dgBuildRoom(level, run, node));
   dgEnterRoom(server, run, 0, players);
@@ -657,8 +786,11 @@ const dgEndRun = (server, run, reason) => {
       dgSendHome(server, p, run);
       dgSay(p, reason === "cleared" ? "던전 클리어!" : "던전이 끝났습니다.", reason === "cleared" ? "gold" : "gray");
     }
+    if (p) p.removeTag(dgPlayerTag(run));
     delete data.players[key];
   });
+  dgRemoveBar(server, run);
+  dgClearDisplays(server, run);
   let level = server.getLevel(DG.dimension);
   let entities = level.getEntitiesOfClass($DgEntity, dgRunBox(run));
   for (let i = 0; i < entities.size(); i++) {
@@ -681,6 +813,8 @@ const dgDropPlayer = (player, reason) => {
   let key = dgKey(player);
   run.members.splice(run.members.indexOf(key), 1);
   delete data.players[key];
+  player.removeTag(dgPlayerTag(run));
+  dgBarPlayers(server, run);
   if (reason === "dead") {
     dgSay(player, "던전에서 쓰러져 탈락했습니다.", "red");
     dgTellRun(server, run, `${player.username}님이 쓰러져 탈락했습니다.`, "red");
