@@ -324,7 +324,7 @@ const dgLivingMobs = (level, run, node) => {
   let list = level.getEntitiesOfClass($DgLiving, dgRoomBox(run, node));
   for (let i = 0; i < list.size(); i++) {
     let e = list.get(i);
-    if (e.isAlive() && e.getTags().contains(tag)) count++;
+    if (e.isAlive() && dgHasTag(e, tag)) count++;
   }
   return count;
 };
@@ -357,7 +357,20 @@ const dgData = (server) => {
 
 const dgSave = (server) => server.persistentData.putString("fc6dungeon", JSON.stringify(dgData(server)));
 
-const dgKey = (player) => String(player.getUUID());
+// KubeJS hides some vanilla method names (getUUID, ...), so these helpers try the KubeJS name first and fall back.
+const dgTry = (fn) => {
+  try {
+    return fn();
+  } catch (err) {
+    return null;
+  }
+};
+
+/** A player's id: their UUID, or their name if no UUID can be read. */
+const dgKey = (player) => {
+  let id = dgTry(() => player.uuid) || dgTry(() => player.getGameProfile().getId());
+  return id ? String(id) : String(player.username);
+};
 
 const dgRunOf = (player) => {
   let data = dgData(player.server);
@@ -368,7 +381,27 @@ const dgRunOf = (player) => {
 const dgTag = (run, node) => `fc6dg_${run.slot}_${node.id}`;
 
 /** The online player with this uuid, or null. */
-const dgPlayer = (server, key) => server.getPlayerList().getPlayer($DgUUID.fromString(key));
+const dgPlayer = (server, key) => {
+  let list = server.getPlayerList();
+  let p = key.indexOf("-") !== -1 ? dgTry(() => list.getPlayer($DgUUID.fromString(key))) : null;
+  return p || dgTry(() => list.getPlayerByName(key)) || null;
+};
+
+/** Does an entity carry a scoreboard tag? */
+const dgHasTag = (entity, tag) => {
+  let tags = dgTry(() => entity.getTags()) || dgTry(() => entity.tags);
+  return tags ? tags.contains(tag) : false;
+};
+
+/** Adds or removes a player's scoreboard tag with the /tag command (works whatever KubeJS exposes). */
+const dgSetPlayerTag = (server, player, tag, on) => server.runCommandSilent(`tag ${player.username} ${on ? "add" : "remove"} ${tag}`);
+
+/** Sends a player to the world spawn. */
+const dgToWorldSpawn = (server, player) => {
+  let spawn = dgTry(() => server.overworld().getSharedSpawnPos());
+  if (spawn) player.teleportTo(server.overworld(), spawn.x + 0.5, spawn.y, spawn.z + 0.5, [], 0.0, 0.0);
+  else player.teleportTo(server.overworld(), 0.5, 100, 0.5, [], 0.0, 0.0);
+};
 
 /** Players of a run who are online, alive and in the dungeon: the "n" of "n/n". */
 const dgActivePlayers = (server, run) => {
@@ -756,7 +789,7 @@ const dgStart = (player, seed) => {
     dgSay(p, `던전을 만드는 중... (시드 ${seed}, ${players.length}명)`, "yellow");
   });
   data.runs[run.id] = run;
-  players.forEach((p) => p.addTag(dgPlayerTag(run)));
+  players.forEach((p) => dgSetPlayerTag(server, p, dgPlayerTag(run), true));
   dgCreateBar(server, run);
   let level = server.getLevel(DG.dimension);
   run.map.nodes.forEach((node) => dgBuildRoom(level, run, node));
@@ -770,8 +803,7 @@ const dgSendHome = (server, player, run) => {
   let home = run.homes[dgKey(player)];
   let level = home ? server.getLevel(home.dimension) : null;
   if (!home || !level) {
-    let spawn = server.overworld().getSharedSpawnPos();
-    player.teleportTo(server.overworld(), spawn.x + 0.5, spawn.y, spawn.z + 0.5, [], 0.0, 0.0);
+    dgToWorldSpawn(server, player);
     return;
   }
   player.teleportTo(level, home.x, home.y, home.z, [], home.yRot, home.xRot);
@@ -786,7 +818,7 @@ const dgEndRun = (server, run, reason) => {
       dgSendHome(server, p, run);
       dgSay(p, reason === "cleared" ? "던전 클리어!" : "던전이 끝났습니다.", reason === "cleared" ? "gold" : "gray");
     }
-    if (p) p.removeTag(dgPlayerTag(run));
+    if (p) dgSetPlayerTag(server, p, dgPlayerTag(run), false);
     delete data.players[key];
   });
   dgRemoveBar(server, run);
@@ -813,7 +845,7 @@ const dgDropPlayer = (player, reason) => {
   let key = dgKey(player);
   run.members.splice(run.members.indexOf(key), 1);
   delete data.players[key];
-  player.removeTag(dgPlayerTag(run));
+  dgSetPlayerTag(server, player, dgPlayerTag(run), false);
   dgBarPlayers(server, run);
   if (reason === "dead") {
     dgSay(player, "던전에서 쓰러져 탈락했습니다.", "red");
@@ -1053,7 +1085,7 @@ BlockEvents.rightClicked((e) => {
     server.runCommandSilent(`loot give ${player.username} loot ${DG.loot.altar}`);
     dgSay(player, "제단이 피를 받아들이고 보상을 내렸습니다.", "dark_red");
   } else {
-    player.setHealth(player.getMaxHealth());
+    server.runCommandSilent(`effect give ${player.username} minecraft:instant_health 1 10 true`);
     dgSay(player, "샘물을 마시고 체력이 모두 회복되었습니다.", "aqua");
   }
   dgSave(server);
@@ -1082,8 +1114,7 @@ PlayerEvents.loggedIn((e) => {
     return;
   }
   if (!dgIsDungeon(player.level)) return;
-  let spawn = player.server.overworld().getSharedSpawnPos();
-  player.teleportTo(player.server.overworld(), spawn.x + 0.5, spawn.y, spawn.z + 0.5, [], 0.0, 0.0);
+  dgToWorldSpawn(player.server, player);
 });
 
 // Leaving the server ends an open invite and takes you out of your party (not out of a running dungeon).
