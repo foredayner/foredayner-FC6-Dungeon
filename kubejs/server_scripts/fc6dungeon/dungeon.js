@@ -3,7 +3,7 @@ console.info("[FC6-Dungeon] dungeon.js loaded");
 // FC6-Dungeon: a short Slay-the-Spire style run, alone or as a party.
 //   /dungeon                   start a run with a random seed (alone, or as party leader with the whole party)
 //   /dungeon seed <n>          start with seed n (same seed = same map, rooms and room types)
-//   /dungeon map               show the map
+//   /dungeon map               show the map in chat (only on request; the rooms show a hologram map)
 //   /dungeon leave             leave the run (the others go on)
 //   /dungeon invite <player>   invite a player to your party (you become the leader)
 //   /dungeon accept            join the party that invited you
@@ -731,10 +731,6 @@ const dgShowMap = (player, run) => {
   }
 };
 
-const dgShowMapRun = (server, run) => {
-  dgActivePlayers(server, run).forEach((p) => dgShowMap(p, run));
-};
-
 /** Puts a player at the entry of the current room, facing the doors. */
 const dgPlaceInRoom = (server, player, run) => {
   let node = run.map.nodes[run.current];
@@ -784,7 +780,6 @@ const dgOpenDoors = (server, run) => {
     dgTellRun(server, run, "방을 정리했습니다. 동쪽 문이 열렸습니다. 모두 문에 들어가면 출발합니다.", "green");
   }
   dgSave(server);
-  dgShowMapRun(server, run);
 };
 
 /** Builds a run for a player (and their party) and sends everyone to the first room. */
@@ -845,7 +840,6 @@ const dgStart = (player, seed) => {
   let level = server.getLevel(DG.dimension);
   run.map.nodes.forEach((node) => dgBuildRoom(level, run, node));
   dgEnterRoom(server, run, 0, players);
-  dgShowMapRun(server, run);
   return 1;
 };
 
