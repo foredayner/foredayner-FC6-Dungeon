@@ -70,6 +70,9 @@ const DG = {
   bossHealthPerExtraPlayer: 0.6,
   // reward chests: Lootr chests give every player their own loot (a plain chest when Lootr is missing)
   chestBlock: "lootr:lootr_chest",
+  // exit doors: an alcove behind every door (2 wide, 3 high, doorDepth deep), lined with doorBlock
+  doorDepth: 2,
+  doorBlock: "minecraft:emerald_block",
 };
 
 // name, chat colour, block over the door, icon on the hologram map, boss bar colour
@@ -288,7 +291,15 @@ const dgBuildRoom = (level, run, node) => {
     for (let dz = 0; dz < 2; dz++) {
       for (let y = o.y + 1; y <= o.y + 3; y++) dgSet(level, door.x, y, door.z + dz, "minecraft:iron_bars");
       dgSet(level, door.x, o.y + 4, door.z + dz, marker);
-      dgSet(level, door.x + 1, o.y, door.z + dz, p.floor); // a step outside, so nobody falls while teleporting
+    }
+    // the alcove behind the door: air inside, doorBlock all around (floor, sides, ceiling, back)
+    for (let x = door.x + 1; x <= door.x + DG.doorDepth + 1; x++) {
+      for (let z = door.z - 1; z <= door.z + 2; z++) {
+        for (let y = o.y; y <= o.y + 4; y++) {
+          let inside = x <= door.x + DG.doorDepth && z >= door.z && z <= door.z + 1 && y >= o.y + 1 && y <= o.y + 3;
+          dgSet(level, x, y, z, inside ? "minecraft:air" : DG.doorBlock);
+        }
+      }
     }
   });
   // where you arrive: a marker of the room's own type in the west wall
@@ -299,7 +310,7 @@ const dgBuildRoom = (level, run, node) => {
 const dgClearRoom = (level, run, node) => {
   let o = dgRoomOrigin(run, node);
   let air = dgState("minecraft:air");
-  for (let x = o.x; x <= o.x + node.w; x++) {
+  for (let x = o.x; x <= o.x + node.w + DG.doorDepth; x++) {
     for (let z = o.z; z < o.z + node.l; z++) {
       for (let y = o.y; y < o.y + DG.roomHeight; y++) {
         let pos = new $DgBlockPos(x, y, z);
@@ -336,6 +347,7 @@ const dgLivingMobs = (level, run, node) => {
 // =====================================================================================================
 const $DgUUID = Java.loadClass("java.util.UUID");
 const $DgEntityArg = Java.loadClass("net.minecraft.commands.arguments.EntityArgument");
+const $DgListTag = Java.loadClass("net.minecraft.nbt.ListTag");
 
 let dgCache = null;
 
@@ -347,6 +359,7 @@ const dgData = (server) => {
     if (!dgCache.nextSlot) dgCache.nextSlot = 0;
     if (!dgCache.runs) dgCache.runs = {}; // run id -> run
     if (!dgCache.players) dgCache.players = {}; // player uuid -> run id (players still in their run)
+    if (!dgCache.respawns) dgCache.respawns = {}; // player uuid -> { home, xp } for players who died in the dungeon
     // runs saved by the first (solo) test version have no member list: forget them
     Object.keys(dgCache.runs).forEach((id) => {
       if (!dgCache.runs[id].members) delete dgCache.runs[id];
@@ -396,11 +409,42 @@ const dgHasTag = (entity, tag) => {
 /** Adds or removes a player's scoreboard tag with the /tag command (works whatever KubeJS exposes). */
 const dgSetPlayerTag = (server, player, tag, on) => server.runCommandSilent(`tag ${player.username} ${on ? "add" : "remove"} ${tag}`);
 
+/** A number, or `fallback` when the value is missing (KubeJS does not expose every getter, e.g. xRot). */
+const dgNumber = (value, fallback) => {
+  let n = Number(value);
+  return isNaN(n) ? fallback : n;
+};
+
+/** Teleports a player to a dimension and position; falls back to the /tp command if the method call fails. */
+const dgTeleport = (server, player, dimension, x, y, z, yRot, xRot) => {
+  x = dgNumber(x, 0.5);
+  y = dgNumber(y, 100);
+  z = dgNumber(z, 0.5);
+  yRot = dgNumber(yRot, 0);
+  xRot = dgNumber(xRot, 0);
+  let level = server.getLevel(dimension) || server.overworld();
+  try {
+    player.teleportTo(level, x, y, z, [], yRot, xRot);
+  } catch (err) {
+    console.error(`[FC6-Dungeon] teleportTo failed (${err}), using /tp`);
+    server.runCommandSilent(`execute in ${dimension} run tp ${player.username} ${x} ${y} ${z} ${yRot} ${xRot}`);
+  }
+};
+
 /** Sends a player to the world spawn. */
 const dgToWorldSpawn = (server, player) => {
   let spawn = dgTry(() => server.overworld().getSharedSpawnPos());
-  if (spawn) player.teleportTo(server.overworld(), spawn.x + 0.5, spawn.y, spawn.z + 0.5, [], 0.0, 0.0);
-  else player.teleportTo(server.overworld(), 0.5, 100, 0.5, [], 0.0, 0.0);
+  if (spawn) dgTeleport(server, player, "minecraft:overworld", spawn.x + 0.5, spawn.y, spawn.z + 0.5, 0, 0);
+  else dgTeleport(server, player, "minecraft:overworld", 0.5, 100, 0.5, 0, 0);
+};
+
+/** Runs one step of a bigger job; a failing step is logged and the job goes on. */
+const dgStep = (name, fn) => {
+  try {
+    fn();
+  } catch (err) {
+    console.error(`[FC6-Dungeon] ${name} 실패: ${err}`);
+  }
 };
 
 /** Players of a run who are online, alive and in the dungeon: the "n" of "n/n". */
@@ -784,7 +828,14 @@ const dgStart = (player, seed) => {
   players.forEach((p) => {
     let k = dgKey(p);
     run.members.push(k);
-    run.homes[k] = { dimension: String(p.level.dimension), x: p.x, y: p.y, z: p.z, yRot: p.yRot, xRot: p.xRot };
+    run.homes[k] = {
+      dimension: String(p.level.dimension),
+      x: dgNumber(p.x, 0.5),
+      y: dgNumber(p.y, 100),
+      z: dgNumber(p.z, 0.5),
+      yRot: dgNumber(dgTry(() => p.yRot), 0),
+      xRot: dgNumber(dgTry(() => p.xRot), 0),
+    };
     data.players[k] = run.id;
     dgSay(p, `던전을 만드는 중... (시드 ${seed}, ${players.length}명)`, "yellow");
   });
@@ -806,34 +857,46 @@ const dgSendHome = (server, player, run) => {
     dgToWorldSpawn(server, player);
     return;
   }
-  player.teleportTo(level, home.x, home.y, home.z, [], home.yRot, home.xRot);
+  dgTeleport(server, player, home.dimension, home.x, home.y, home.z, home.yRot, home.xRot);
 };
 
 /** Ends a run: sends whoever is still in it home, clears its rooms and mobs and frees its slot. */
 const dgEndRun = (server, run, reason) => {
   let data = dgData(server);
-  run.members.forEach((key) => {
-    let p = dgPlayer(server, key);
-    if (p && dgIsDungeon(p.level) && p.isAlive()) {
-      dgSendHome(server, p, run);
-      dgSay(p, reason === "cleared" ? "던전 클리어!" : "던전이 끝났습니다.", reason === "cleared" ? "gold" : "gray");
-    }
-    if (p) dgSetPlayerTag(server, p, dgPlayerTag(run), false);
-    delete data.players[key];
-  });
-  dgRemoveBar(server, run);
-  dgClearDisplays(server, run);
-  let level = server.getLevel(DG.dimension);
-  let entities = level.getEntitiesOfClass($DgEntity, dgRunBox(run));
-  for (let i = 0; i < entities.size(); i++) {
-    let e = entities.get(i);
-    if (!e.isPlayer()) e.discard();
-  }
-  run.map.nodes.forEach((node) => dgClearRoom(level, run, node));
+  // forget the run first, so a failing step below can never restart the countdown
+  let members = run.members.slice();
   delete data.runs[run.id];
   delete dgCountdowns[run.id];
+  members.forEach((key) => delete data.players[key]);
   data.freeSlots.push(run.slot);
   dgSave(server);
+  members.forEach((key) => {
+    let p = dgPlayer(server, key);
+    if (!p) return;
+    dgStep("귀환", () => {
+      if (dgIsDungeon(p.level) && p.isAlive()) {
+        dgSendHome(server, p, run);
+        dgSay(p, reason === "cleared" ? "던전 클리어!" : "던전이 끝났습니다.", reason === "cleared" ? "gold" : "gray");
+      }
+    });
+    dgStep("태그 제거", () => dgSetPlayerTag(server, p, dgPlayerTag(run), false));
+  });
+  dgStep("보스바 제거", () => dgRemoveBar(server, run));
+  dgStep("지도 제거", () => dgClearDisplays(server, run));
+  let level = server.getLevel(DG.dimension);
+  dgStep("몹·아이템 정리", () => {
+    let entities = level.getEntitiesOfClass($DgEntity, dgRunBox(run));
+    for (let i = 0; i < entities.size(); i++) {
+      let e = entities.get(i);
+      if (e.isPlayer()) continue;
+      try {
+        e.discard();
+      } catch (err) {
+        dgTry(() => e.kill());
+      }
+    }
+  });
+  dgStep("방 정리", () => run.map.nodes.forEach((node) => dgClearRoom(level, run, node)));
 };
 
 /** Takes one player out of their run ("leave" or "dead"). The run ends when nobody is left. */
@@ -916,6 +979,60 @@ const dgUpdateRun = (server, run) => {
   else dgEnterRoom(server, run, door.target, players);
 };
 
+
+// =====================================================================================================
+// Dying in the dungeon keeps your things: inventory and experience are put aside at death and given back
+// (with a trip to where you entered) when you respawn, or when you log in if the server stopped meanwhile.
+// =====================================================================================================
+
+const dgInventoryKey = (key) => `fc6dg_inv_${key}`;
+const dgInventory = (player) => dgTry(() => player.getInventory()) || player.inventory;
+
+/** Puts a dying player's inventory and experience aside, so nothing drops. */
+const dgKeepOnDeath = (server, player, home) => {
+  let data = dgData(server);
+  let key = dgKey(player);
+  let record = { home: home || null, level: 0, progress: 0 };
+  dgStep("소지품 보관", () => {
+    let inv = dgInventory(player);
+    let list = inv.save(new $DgListTag());
+    server.persistentData.put(dgInventoryKey(key), list);
+    inv.clearContent(); // only cleared once it is safely stored
+  });
+  dgStep("경험치 보관", () => {
+    record.level = dgNumber(dgTry(() => player.experienceLevel), 0);
+    record.progress = dgNumber(dgTry(() => player.experienceProgress), 0);
+    server.runCommandSilent(`xp set ${player.username} 0 levels`);
+    server.runCommandSilent(`xp set ${player.username} 0 points`);
+  });
+  data.respawns[key] = record;
+  dgSave(server);
+};
+
+/** Gives back what dgKeepOnDeath put aside and sends the player to where they entered. */
+const dgRestoreAfterDeath = (server, player) => {
+  let data = dgData(server);
+  let key = dgKey(player);
+  let record = data.respawns[key];
+  if (!record) return;
+  delete data.respawns[key];
+  dgSave(server);
+  dgStep("소지품 반환", () => {
+    let tagKey = dgInventoryKey(key);
+    if (!server.persistentData.contains(tagKey)) return;
+    dgInventory(player).load(server.persistentData.getList(tagKey, 10));
+    server.persistentData.remove(tagKey);
+  });
+  dgStep("경험치 반환", () => {
+    if (record.level > 0) server.runCommandSilent(`xp set ${player.username} ${record.level} levels`);
+    let needed = dgNumber(dgTry(() => player.getXpNeededForNextLevel()), 0);
+    let points = Math.floor(record.progress * needed);
+    if (points > 0) server.runCommandSilent(`xp set ${player.username} ${points} points`);
+  });
+  if (record.home) dgStep("입장 위치로 이동", () => dgTeleport(server, player, record.home.dimension, record.home.x, record.home.y, record.home.z, record.home.yRot, record.home.xRot));
+  dgSay(player, "던전에서 쓰러졌지만 소지품과 경험치는 그대로입니다.", "yellow");
+};
+
 // =====================================================================================================
 // Events
 // =====================================================================================================
@@ -948,10 +1065,14 @@ ServerEvents.commandRegistry((e) => {
       .then(
         Commands.literal("leave").executes((ctx) => {
           let player = dgOnlyPlayer(ctx);
-          if (!dgDropPlayer(player, "leave")) {
-            dgSay(player, "던전 안에 있지 않습니다.", "red");
+          if (!dgIsDungeon(player.level)) {
+            dgSay(player, "던전 안에서만 쓸 수 있습니다.", "red");
             return 0;
           }
+          if (dgDropPlayer(player, "leave")) return 1;
+          // in the dungeon without a run (stuck): out to the world spawn
+          dgToWorldSpawn(player.server, player);
+          dgSay(player, "던전에서 탈출했습니다.", "gray");
           return 1;
         })
       )
@@ -1101,12 +1222,25 @@ BlockEvents.broken((e) => {
 EntityEvents.death((e) => {
   const entity = e.entity;
   if (!entity.isPlayer() || !dgIsDungeon(entity.level)) return;
-  dgDropPlayer(entity, "dead");
+  let run = dgRunOf(entity);
+  dgKeepOnDeath(entity.server, entity, run ? run.homes[dgKey(entity)] : null);
+  if (run) dgDropPlayer(entity, "dead");
+});
+
+PlayerEvents.respawned((e) => {
+  const player = e.player;
+  // one tick later, so the respawn has finished before the teleport
+  let server = player.server;
+  if (!dgData(server).respawns[dgKey(player)]) return;
+  let done = dgTry(() => server.scheduleInTicks(1, () => dgRestoreAfterDeath(server, player)));
+  if (done === null) dgRestoreAfterDeath(server, player);
 });
 
 // Logging back in: still in a run -> into the current room; in the dungeon without a run -> world spawn.
 PlayerEvents.loggedIn((e) => {
   const player = e.player;
+  // died in the dungeon and the server stopped before the respawn: give things back now
+  if (dgData(player.server).respawns[dgKey(player)] && player.isAlive()) dgRestoreAfterDeath(player.server, player);
   let run = dgRunOf(player);
   if (run) {
     dgPlaceInRoom(player.server, player, run);
