@@ -545,6 +545,16 @@ const dgState = (id) => {
   return dgStates[id];
 };
 /** Sets a block without neighbour updates (flag 2). Loads the chunk if needed. */
+/**
+ * Loads the chunks of a box (and one chunk around it) before building there. Some blocks look at their
+ * neighbours when placed (a jack o'lantern checks for a golem shape), and that fails in a chunk not loaded yet.
+ */
+const dgLoadArea = (level, x0, z0, x1, z1) => {
+  for (let cx = (x0 >> 4) - 1; cx <= (x1 >> 4) + 1; cx++) {
+    for (let cz = (z0 >> 4) - 1; cz <= (z1 >> 4) + 1; cz++) level.getChunk(cx, cz);
+  }
+};
+
 const dgSet = (level, x, y, z, id) => level.setBlock(new $DgBlockPos(x, y, z), dgState(id), 2);
 
 const dgCommand = (server, command) => server.runCommandSilent(`execute in ${DG.dimension} run ${command}`);
@@ -577,6 +587,7 @@ const dgIsDungeon = (level) => String(level.dimension) === DG.dimension;
 const dgBuildRoom = (level, run, node) => {
   if (dgArenaOf(run, node)) return; // built piece by piece in the background (dgArenaWork)
   let o = dgRoomOrigin(run, node);
+  dgLoadArea(level, o.x - 1, o.z - 1, o.x + node.w + DG.doorDepth + 2, o.z + node.l + 1);
   let p = dgTheme(run).palette[node.type] || DG_PALETTE[node.type];
   let x2 = o.x + node.w - 1;
   let z2 = o.z + node.l - 1;
@@ -692,6 +703,8 @@ const dgArenaWork = (level, run) => {
   let node = dgArenaNode(run);
   if (!node) return false;
   let step = run.arenaStep || 0;
+  let box = dgClearBounds(run, node);
+  dgLoadArea(level, box.x0, box.z0, box.x1, box.z1);
   let decor = dgDecorOf(run, node);
   if (decor) {
     // the plain room is already there (built at the start): the structure goes into it in one step
@@ -1350,6 +1363,8 @@ const dgStart = (player, seed, theme) => {
   keys.forEach((k) => {
     let p = dgPlayer(server, k);
     if (!p) return; // offline party members stay behind
+    // registered in a run but not in the dungeon (a start that failed half way): let them go first
+    if (data.players[k] !== undefined && !dgIsDungeon(p.level)) dgDropPlayer(p, "leave");
     if (data.players[k] !== undefined) problems.push(`${p.username}: 이미 던전 안에 있음`);
     else if (dgIsDungeon(p.level)) problems.push(`${p.username}: 던전 차원 안에 있음`);
     else players.push(p);
@@ -1390,8 +1405,16 @@ const dgStart = (player, seed, theme) => {
   players.forEach((p) => dgSetPlayerTag(server, p, dgPlayerTag(run), true));
   dgCreateBar(server, run);
   let level = server.getLevel(DG.dimension);
-  run.map.nodes.forEach((node) => dgBuildRoom(level, run, node));
-  dgEnterRoom(server, run, 0, players);
+  try {
+    run.map.nodes.forEach((node) => dgBuildRoom(level, run, node));
+    dgEnterRoom(server, run, 0, players);
+  } catch (err) {
+    // never leave the players half in a run: undo it (the rooms built so far are taken apart)
+    console.error(`[FC6 Dungeon] 던전 시작 실패: ${err}`);
+    players.forEach((p) => dgSay(p, `던전을 만들지 못했습니다: ${err}`, "red"));
+    dgEndRun(server, run, "failed");
+    return 0;
+  }
   return 1;
 };
 
@@ -1628,6 +1651,7 @@ ServerEvents.commandRegistry((e) => {
         Commands.literal("leave").executes((ctx) => {
           let player = dgOnlyPlayer(ctx);
           if (!dgIsDungeon(player.level)) {
+            if (dgDropPlayer(player, "leave")) return 1; // still in a run from outside (a start that failed)
             dgSay(player, "던전 안에서만 쓸 수 있습니다.", "red");
             return 0;
           }
