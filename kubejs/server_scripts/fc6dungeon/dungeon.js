@@ -134,7 +134,7 @@ const DG_THEMES = {
       { id: "legendary_monsters:haunted_knight" },
     ],
     bosses: [
-      { id: "cataclysm:maledictus", name: "말레딕투스", health: 420 },
+      { id: "cataclysm:maledictus", name: "말레딕투스", health: 420, arena: "collapsed_kingdom" },
       { id: "legendary_monsters:beheaded_knight", name: "목 없는 기사", health: 195, arena: "collapsed_kingdom" },
       { id: "legendary_monsters:resurrected_knight", name: "되살아난 기사", health: 190, arena: "collapsed_kingdom" },
       { id: "legendary_monsters:posessed_paladin", name: "빙의된 성기사", health: 170, arena: "collapsed_kingdom" },
@@ -240,8 +240,8 @@ const DG_THEMES = {
       { id: "cataclysm:kobolediator" },
     ],
     bosses: [
-      { id: "legendary_monsters:overgrown_colossus", name: "이끼 거인", health: 170 },
-      { id: "legendary_monsters:ancient_guardian", name: "고대 수호자", health: 170 },
+      { id: "legendary_monsters:overgrown_colossus", name: "이끼 거인", health: 170, arena: "mossy_temple" },
+      { id: "legendary_monsters:ancient_guardian", name: "고대 수호자", health: 170, arena: "ancient_stronghold" },
       { id: "mowziesmobs:ferrous_wroughtnaut", name: "페로스 로트넛", health: 40, arena: "wroughtnaut_chamber" },
     ],
     minions: [{ id: "mobs_of_mythology:kobold" }, { id: "legendary_monsters:spiky_bug" }],
@@ -262,6 +262,8 @@ const DG_THEME_KEYS = Object.keys(DG_THEMES);
 //   enter: where the run arrives   boss: where the boss appears   chest: the reward chest
 //   exit: the return door (2 wide along z, iron bars at x, emerald alcove behind it towards +x)
 //   remove: blocks to take out after placing (structure blocks the mod uses as spawn markers)
+//   enclose: true puts walls, a floor and a lit ceiling (the theme's boss palette) around an open structure
+// boss may also be [x, y, z] (y: where it stands) when it does not stand on the floor.
 // kind "room": a small open structure (a nest, a shrine) set into the middle of the plain boss room instead,
 // so the room keeps its walls, doors and entry. Air in the template is skipped. Points are [x, y, z] in the
 // template (y: where the boss / chest stands); the template's own mobs are never placed (we summon the boss).
@@ -301,6 +303,58 @@ const DG_ARENAS = {
     remove: [
       [19, 24, 2],
       [23, 24, 6],
+    ],
+  },
+  // Legendary Monsters: the Overgrown Colossus' mossy ruin (open to the sky, so it gets walls and a ceiling)
+  mossy_temple: {
+    pieces: [["legendary_monsters:mossy_temple", 0, 0, 0]],
+    size: [47, 22, 47],
+    floor: 0,
+    enclose: true,
+    enter: [5, 23],
+    boss: [23, 2, 23],
+    chest: [20, 30],
+    exit: [47, 26],
+    remove: [],
+  },
+  // Legendary Monsters: the Ancient Guardian's fortress; the fight is in its great hall in the middle
+  ancient_stronghold: {
+    pieces: [["legendary_monsters:ancient_stronghold", 0, 0, 0]],
+    size: [75, 24, 75],
+    floor: 0,
+    enter: [27, 37],
+    boss: [40, 37],
+    chest: [33, 37],
+    exit: [51, 36],
+    // its chests and spawners, and the chains of the spawner over the hall
+    remove: [
+      [24, 1, 24],
+      [37, 1, 33],
+      [15, 2, 22],
+      [22, 2, 59],
+      [59, 2, 22],
+      [59, 2, 52],
+      [59, 2, 58],
+      [38, 4, 37],
+      [19, 5, 18],
+      [19, 5, 54],
+      [53, 5, 16],
+      [55, 5, 56],
+      [23, 6, 57],
+      [57, 6, 22],
+      [27, 10, 38],
+      [42, 11, 28],
+      [42, 11, 46],
+      [20, 13, 54],
+      [54, 13, 22],
+      [56, 13, 53],
+      [18, 14, 21],
+      [21, 14, 55],
+      [58, 15, 18],
+      [38, 5, 37],
+      [38, 6, 37],
+      [38, 7, 37],
+      [38, 8, 37],
     ],
   },
   // Mowzie's Mobs: the Wroughtnaut's walled chamber (open to the west, where the run comes in)
@@ -655,17 +709,47 @@ const dgArenaWork = (level, run) => {
     return true;
   }
   let arena = dgArenaOf(run, node);
-  if (step > arena.pieces.length) return false;
+  let last = arena.pieces.length + (arena.enclose ? 1 : 0);
+  if (step > last) return false;
   let b = dgArenaBase(run, node, arena);
   if (step < arena.pieces.length) {
     let piece = arena.pieces[step];
     dgStep(`구조물 ${piece[0]}`, () => dgPlaceTemplate(level, piece[0], b.x + piece[1], b.y + piece[2], b.z + piece[3], false));
+  } else if (step < last) {
+    dgStep("경기장 벽", () => dgEncloseArena(level, run, arena, b));
   } else {
     arena.remove.forEach((r) => dgSet(level, b.x + r[0], b.y + r[1], b.z + r[2], "minecraft:air"));
     dgBuildDoors(level, run, node);
   }
   run.arenaStep = step + 1;
   return true;
+};
+
+/** Walls, floor and a lit ceiling one block outside an open arena (only where the structure left air). */
+const dgEncloseArena = (level, run, arena, b) => {
+  let p = dgTheme(run).palette.boss || DG_PALETTE.boss;
+  let x0 = b.x - 1;
+  let x1 = b.x + arena.size[0];
+  let z0 = b.z - 1;
+  let z1 = b.z + arena.size[2];
+  let y0 = b.y - 1;
+  let y1 = b.y + arena.size[1];
+  let floorState = dgState(p.floor);
+  for (let x = x0; x <= x1; x++) {
+    for (let z = z0; z <= z1; z++) {
+      let edge = x === x0 || x === x1 || z === z0 || z === z1;
+      let lamp = !edge && (x - x0) % 6 === 3 && (z - z0) % 6 === 3;
+      dgSet(level, x, y1, z, lamp ? p.light : p.ceil);
+      if (edge) {
+        for (let y = y0; y < y1; y++) dgSet(level, x, y, z, p.wall);
+      } else {
+        // the floor under the structure, and the structure's own floor where it has holes (its round edge)
+        dgSet(level, x, y0, z, p.floor);
+        let pos = new $DgBlockPos(x, b.y + arena.floor, z);
+        if (level.getBlockState(pos).isAir()) level.setBlock(pos, floorState, 2);
+      }
+    }
+  }
 };
 
 /** Finishes a run's arena at once (when the run reaches the boss before the background work is done). */
@@ -679,7 +763,8 @@ const dgClearBounds = (run, node) => {
   let arena = dgArenaOf(run, node);
   if (arena) {
     let b = dgArenaBase(run, node, arena);
-    return { x0: b.x, x1: b.x + arena.size[0] - 1, y0: b.y, y1: b.y + arena.size[1] - 1, z0: b.z, z1: b.z + arena.size[2] - 1 };
+    // one block around (walls of an enclosed arena) and the return door's alcove to the east
+    return { x0: b.x - 1, x1: b.x + arena.size[0] + DG.doorDepth + 2, y0: b.y - 1, y1: b.y + arena.size[1], z0: b.z - 1, z1: b.z + arena.size[2] };
   }
   let o = dgRoomOrigin(run, node);
   let y0 = dgDecorOf(run, node) ? o.y - 1 : o.y; // the layer under a room structure (see dgArenaWork)
@@ -1002,7 +1087,9 @@ const dgPopulate = (server, level, run, node, players) => {
     let decor = dgDecorOf(run, node);
     let dp = decor ? dgDecorPoint(run, node, decor, decor.boss) : null;
     let center = arena
-      ? { x: o.x + arena.boss[0] + 0.5, y: o.y + 1, z: o.z + arena.boss[1] + 0.5 }
+      ? arena.boss.length === 3
+        ? { x: o.x + arena.boss[0] + 0.5, y: o.y + arena.boss[1] - arena.floor, z: o.z + arena.boss[2] + 0.5 }
+        : { x: o.x + arena.boss[0] + 0.5, y: o.y + 1, z: o.z + arena.boss[1] + 0.5 }
       : dp
       ? { x: dp.x + 0.5, y: dp.y, z: dp.z + 0.5 }
       : { x: o.x + Math.floor(node.w * 0.65) + 0.5, y: o.y + 1, z: o.z + Math.floor(node.l / 2) + 0.5 };
