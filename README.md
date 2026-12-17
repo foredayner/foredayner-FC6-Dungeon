@@ -99,7 +99,7 @@ KubeJS 스크립트 1개와 차원 데이터만으로 되어 있어서, 모드�
 | `kubejs/server_scripts/fc6dungeon/mob_only.js` | 이 모드들의 몬스터가 던전 차원 밖에서 생기면 바로 없앱니다(자연 스폰, 스포너, 스폰 알, 이벤트, 옛 청크에 저장된 몹). 무기 투사체 같은 것은 건드리지 않습니다. 시험할 때는 `{Tags:["fc6allow"]}`를 붙여 소환하면 밖에서도 남습니다. |
 | `kubejs/data/<모드>/neoforge/biome_modifier/` | 모드의 자연 스폰, 광석, 나무, 꽃을 끕니다. |
 | `kubejs/data/<모드>/worldgen/structure/` | 모드 구조물이 **새로 만들어지는 청크**에 생기지 않게 합니다(이미 만들어진 곳에 있는 구조물은 남습니다). |
-| `kubejs/startup_scripts/fc6dungeon/no_grief.js` | 던전 차원 안에서는 몹이 블록을 부수지 못하고, 폭발도 블록을 부수지 않습니다. 밖의 `mobGriefing` 규칙은 그대로입니다. |
+| `kubejs/startup_scripts/fc6dungeon/no_grief.js` | 던전 차원 안에서는 몹이 블록을 부수지 못하고, 폭발도 블록을 부수지 않습니다. 밖의 `mobGriefing` 규칙은 그대로입니다. 플레이어는 던전에서 죽지 않고, 쓰러지는 순간 체력이 차고 탈락해 입장 자리로 돌아갑니다(다른 모드가 아이템을 떨어뜨리거나 무덤을 만들 틈이 없음). |
 | `tools/gen_mob_only_data.py` | 위 데이터 파일을 모드 jar에서 다시 만듭니다. 모드를 업데이트하면 `python3 tools/gen_mob_only_data.py <mods 폴더>`로 다시 돌립니다. |
 
 ### 설정 파일에서 바꿀 것

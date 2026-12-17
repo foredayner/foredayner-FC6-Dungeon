@@ -1079,7 +1079,12 @@ const dgDropPlayer = (player, reason) => {
   delete data.players[key];
   dgSetPlayerTag(server, player, dgPlayerTag(run), false);
   dgBarPlayers(server, run);
-  if (reason === "dead") {
+  if (reason === "downed") {
+    // knocked out (no real death, see no_grief.js): straight home with everything they carry
+    dgSendHome(server, player, run);
+    dgSay(player, "던전에서 쓰러져 탈락했습니다. 소지품과 경험치는 그대로입니다.", "red");
+    dgTellRun(server, run, `${player.username}님이 쓰러져 탈락했습니다.`, "red");
+  } else if (reason === "dead") {
     dgSay(player, "던전에서 쓰러져 탈락했습니다.", "red");
     dgTellRun(server, run, `${player.username}님이 쓰러져 탈락했습니다.`, "red");
   } else {
@@ -1089,7 +1094,7 @@ const dgDropPlayer = (player, reason) => {
   }
   if (run.members.length === 0) {
     dgEndRun(server, run, "failed");
-    if (reason === "dead") dgSay(player, "파티가 모두 쓰러져 이번 도전은 실패입니다.", "red");
+    if (reason === "dead" || reason === "downed") dgSay(player, "파티가 모두 쓰러져 이번 도전은 실패입니다.", "red");
   } else dgSave(server);
   return true;
 };
@@ -1353,10 +1358,30 @@ ServerEvents.commandRegistry((e) => {
   );
 });
 
+/** Players that no_grief.js saved from death in the dungeon carry this tag until the next tick. */
+const DG_DOWNED_TAG = "fc6dg_downed";
+
+const dgHandleDowned = (server) => {
+  let players = server.getPlayerList().getPlayers();
+  for (let i = 0; i < players.size(); i++) {
+    let p = players.get(i);
+    if (!dgHasTag(p, DG_DOWNED_TAG)) continue;
+    dgSetPlayerTag(server, p, DG_DOWNED_TAG, false);
+    dgStep("쓰러짐 처리", () => {
+      if (!dgDropPlayer(p, "downed")) {
+        // in the dungeon without a run: out to the world spawn
+        dgToWorldSpawn(server, p);
+        dgSay(p, "던전에서 쓰러져 밖으로 나왔습니다.", "red");
+      }
+    });
+  }
+};
+
 ServerEvents.tick((e) => {
   dgTicks++;
-  if (dgTicks % 5 !== 0) return;
   let server = e.server;
+  dgHandleDowned(server);
+  if (dgTicks % 5 !== 0) return;
   let runs = dgData(server).runs;
   Object.keys(runs).forEach((id) => {
     if (runs[id]) dgUpdateRun(server, runs[id]);
@@ -1398,7 +1423,8 @@ BlockEvents.broken((e) => {
   e.cancel();
 });
 
-// Dying takes a player out of the run; they respawn at home as usual. The run ends when nobody is left.
+// Players do not really die in the dungeon (no_grief.js stops it and tags them, see dgHandleDowned). If a death
+// gets through anyway, it takes the player out of the run as before. The run ends when nobody is left.
 EntityEvents.death((e) => {
   const entity = e.entity;
   if (!entity.isPlayer() || !dgIsDungeon(entity.level)) return;
