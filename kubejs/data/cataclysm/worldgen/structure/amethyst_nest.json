@@ -1,4 +1,10 @@
 {
+  "neoforge:conditions": [
+    {
+      "type": "neoforge:mod_loaded",
+      "modid": "cataclysm"
+    }
+  ],
   "type": "minecraft:jigsaw",
   "biomes": [],
   "start_pool": "cataclysm:amethyst_nest/start_pool",

@@ -82,6 +82,7 @@ KubeJS 스크립트 1개와 차원 데이터만으로 되어 있어서, 모드�
 - `weights`: 전투/정예/보물/이벤트 확률 가중치, `eliteFromColumn`: 정예가 나오기 시작하는 열
 - `roomSizes`, `bossSize`: 방 크기, `roomHeight`, `eliteHeight`, `bossHeight`: 일반·정예·보스 방 높이(바닥과 천장 포함)
 - `combatCount`, `eliteCount`, `bossMinionCount`: 몹 수(1명 기준), `theme`: 비워 두면 시드가 테마를 고르고, 테마 키를 넣으면 늘 그 테마
+- `DG_ARENAS`: 보스 전용 구조물. 보스에 `arena`를 적으면 보스방 대신 모드 구조물을 만들고 그 안에서 싸웁니다(지금은 이그니스의 `burning_arena`). 구조물 조각, 입장·보스·상자·귀환 문 위치를 구조물 기준 좌표로 적습니다
 - `DG_THEMES`: 테마별 잔몹·정예·보스·보스 졸개 목록과 방 블록. 보스는 시드가 테마 목록에서 하나 고릅니다. 혼자일 때는 모드 기본 체력, 파티면 `health` × 인원 보정
 - `loot`: 보상 상자 루트 테이블, `chestBlock`: 보상 상자 블록(Lootr가 없으면 일반 상자)
 - `maxPartySize`, `inviteSeconds`, `countdownSeconds`: 파티 최대 인원, 초대 유효 시간, 출발 카운트다운

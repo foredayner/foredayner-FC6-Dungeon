@@ -167,7 +167,7 @@ const DG_THEMES = {
       { id: "legendary_monsters:flame_drifter" },
     ],
     bosses: [
-      { id: "cataclysm:ignis", name: "이그니스", health: 450 },
+      { id: "cataclysm:ignis", name: "이그니스", health: 450, arena: "burning_arena" },
       { id: "cataclysm:netherite_monstrosity", name: "네더라이트 몬스트로시티", health: 600 },
       { id: "legendary_monsters:withered_abomination", name: "위더 괴물", health: 190 },
       { id: "legendary_monsters:lava_eater", name: "용암 포식자", health: 170 },
@@ -251,6 +251,40 @@ const DG_THEMES = {
   },
 };
 const DG_THEME_KEYS = Object.keys(DG_THEMES);
+
+// Boss arenas: a boss with `arena` fights in its mod's own structure instead of the plain boss room.
+// The structure is put together from its template pieces (as the mod does) where the boss room would stand,
+// lowered so that its floor is at DG.floorY. Points are [x, z] (or [x, y, z]) in the structure, from its
+// north-west corner; y of a point is the floor, people and mobs stand one block above it.
+//   pieces: [template, x, y, z]   size: [x, y, z]   floor: y of the floor block in the structure
+//   enter: where the run arrives   boss: where the boss appears   chest: the reward chest
+//   exit: the return door (2 wide along z, iron bars at x, emerald alcove behind it towards +x)
+//   remove: blocks to take out after placing (structure blocks the mod uses as spawn markers)
+const DG_ARENAS = {
+  burning_arena: {
+    pieces: [
+      ["cataclysm:burning_arena1", 0, 0, 0],
+      ["cataclysm:burning_arena2", 0, 0, 38],
+      ["cataclysm:burning_arena3", 47, 0, 0],
+      ["cataclysm:burning_arena4", 47, 0, 38],
+      ["cataclysm:burning_arena5", 0, 48, 0],
+      ["cataclysm:burning_arena6", 0, 48, 38],
+      ["cataclysm:burning_arena7", 47, 48, 0],
+      ["cataclysm:burning_arena8", 47, 48, 38],
+    ],
+    size: [85, 82, 85],
+    floor: 42,
+    enter: [20, 42],
+    boss: [56, 42],
+    chest: [42, 52],
+    exit: [64, 30],
+    remove: [
+      [42, 32, 16],
+      [46, 47, 37],
+      [42, 32, 68],
+    ],
+  },
+};
 
 // =====================================================================================================
 // Map generation (pure JavaScript, no Minecraft calls: the same seed always gives the same map)
@@ -367,6 +401,8 @@ const dgRoomOrigin = (run, node) => ({
 /** The exit doors of a room: one per next room (2 wide, 3 high, in the east wall), or one way home after the boss. */
 const dgDoors = (run, node) => {
   let o = dgRoomOrigin(run, node);
+  let arena = dgArenaOf(run, node);
+  if (arena) return [{ x: o.x + arena.exit[0], z: o.z + arena.exit[1], target: -1 }];
   let targets = node.type === "boss" ? [-1] : node.next;
   let doors = [];
   for (let i = 0; i < targets.length; i++) {
@@ -423,6 +459,11 @@ const dgIsDungeon = (level) => String(level.dimension) === DG.dimension;
 
 /** Builds one room: hollow box, lights in the ceiling, pillars, closed exit doors with a marker over each. */
 const dgBuildRoom = (level, run, node) => {
+  let arena = dgArenaOf(run, node);
+  if (arena) {
+    dgBuildArena(level, run, node, arena);
+    return;
+  }
   let o = dgRoomOrigin(run, node);
   let p = dgTheme(run).palette[node.type] || DG_PALETTE[node.type];
   let x2 = o.x + node.w - 1;
@@ -447,6 +488,14 @@ const dgBuildRoom = (level, run, node) => {
       for (let y = o.y + 1; y < y2; y++) dgSet(level, o.x + pos[0], y, o.z + pos[1], p.wall);
     });
   }
+  dgBuildDoors(level, run, node);
+  // where you arrive: a marker of the room's own type in the west wall
+  dgSet(level, o.x, o.y + 4, o.z + Math.floor(node.l / 2), DG_TYPE[node.type].marker);
+};
+
+/** The exit doors of a room: iron bars, a marker over each and an emerald alcove behind. */
+const dgBuildDoors = (level, run, node) => {
+  let o = dgRoomOrigin(run, node);
   dgDoors(run, node).forEach((door) => {
     let marker = door.target === -1 ? DG_TYPE.exit.marker : DG_TYPE[run.map.nodes[door.target].type].marker;
     for (let dz = 0; dz < 2; dz++) {
@@ -463,14 +512,56 @@ const dgBuildRoom = (level, run, node) => {
       }
     }
   });
-  // where you arrive: a marker of the room's own type in the west wall
-  dgSet(level, o.x, o.y + 4, o.z + Math.floor(node.l / 2), DG_TYPE[node.type].marker);
+};
+
+const $DgPlaceSettings = Java.loadClass("net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings");
+
+/** The boss arena of a node, or null for a plain room. */
+const dgArenaOf = (run, node) => {
+  if (node.type !== "boss") return null;
+  let boss = dgBossOf(run);
+  return boss.arena ? DG_ARENAS[boss.arena] || null : null;
+};
+
+/** World corner of an arena (its floor at DG.floorY). */
+const dgArenaBase = (run, node, arena) => {
+  let o = dgRoomOrigin(run, node);
+  return { x: o.x, y: o.y - arena.floor, z: o.z };
+};
+
+/** Places the arena's template pieces, takes out the marker blocks and adds the return door. */
+const dgBuildArena = (level, run, node, arena) => {
+  let b = dgArenaBase(run, node, arena);
+  let manager = level.getServer().getStructureManager();
+  arena.pieces.forEach((piece) => {
+    dgStep(`구조물 ${piece[0]}`, () => {
+      let pos = new $DgBlockPos(b.x + piece[1], b.y + piece[2], b.z + piece[3]);
+      let template = manager.get($DgRL.parse(piece[0]));
+      if (!template.isPresent()) throw `구조물 템플릿 없음: ${piece[0]}`;
+      template.get().placeInWorld(level, pos, pos, new $DgPlaceSettings(), level.getRandom(), 2);
+    });
+  });
+  arena.remove.forEach((r) => dgSet(level, b.x + r[0], b.y + r[1], b.z + r[2], "minecraft:air"));
+  dgBuildDoors(level, run, node);
 };
 
 /** Removes a room and everything around it (mobs, items, chests). */
 const dgClearRoom = (level, run, node) => {
   let o = dgRoomOrigin(run, node);
   let air = dgState("minecraft:air");
+  let arena = dgArenaOf(run, node);
+  if (arena) {
+    let b = dgArenaBase(run, node, arena);
+    for (let x = b.x; x < b.x + arena.size[0]; x++) {
+      for (let z = b.z; z < b.z + arena.size[2]; z++) {
+        for (let y = b.y; y < b.y + arena.size[1]; y++) {
+          let pos = new $DgBlockPos(x, y, z);
+          if (!level.getBlockState(pos).isAir()) level.setBlock(pos, air, 2);
+        }
+      }
+    }
+    return;
+  }
   for (let x = o.x; x <= o.x + node.w + DG.doorDepth; x++) {
     for (let z = o.z; z < o.z + node.l; z++) {
       for (let y = o.y; y < o.y + dgHeight(node); y++) {
@@ -482,10 +573,15 @@ const dgClearRoom = (level, run, node) => {
 };
 
 const dgRunBox = (run) =>
-  new $DgAABB(run.originX - 8, 0, run.originZ - 8, run.originX + DG.columns * DG.roomSpacing + 8, 256, run.originZ + DG.maxRooms * DG.roomSpacing + 8);
+  new $DgAABB(run.originX - 8, 0, run.originZ - 8, run.originX + DG.columns * DG.roomSpacing + 100, 256, run.originZ + DG.maxRooms * DG.roomSpacing + 8);
 
 const dgRoomBox = (run, node) => {
   let o = dgRoomOrigin(run, node);
+  let arena = dgArenaOf(run, node);
+  if (arena) {
+    let b = dgArenaBase(run, node, arena);
+    return new $DgAABB(b.x, b.y, b.z, b.x + arena.size[0], b.y + arena.size[1], b.z + arena.size[2]);
+  }
   return new $DgAABB(o.x, o.y, o.z, o.x + node.w, o.y + dgHeight(node), o.z + node.l);
 };
 
@@ -686,8 +782,9 @@ const dgChestBlock = () => {
 
 const dgChest = (server, run, node, lootTable) => {
   let o = dgRoomOrigin(run, node);
-  let x = o.x + Math.floor(node.w / 2);
-  let z = o.z + Math.floor(node.l / 2);
+  let arena = dgArenaOf(run, node);
+  let x = o.x + (arena ? arena.chest[0] : Math.floor(node.w / 2));
+  let z = o.z + (arena ? arena.chest[1] : Math.floor(node.l / 2));
   dgCommand(server, `setblock ${x} ${o.y + 1} ${z} ${dgChestBlock()}[facing=west]{LootTable:"${lootTable}"}`);
 };
 
@@ -725,10 +822,17 @@ const dgPopulate = (server, level, run, node, players) => {
     // alone: the mod's own health; a party: that health times healthScale
     let boss = { id: b.id, health: healthScale > 1 && b.health ? b.health * healthScale : 0 };
     let o = dgRoomOrigin(run, node);
-    let center = { x: o.x + Math.floor(node.w * 0.65) + 0.5, y: o.y + 1, z: o.z + Math.floor(node.l / 2) + 0.5 };
+    let arena = dgArenaOf(run, node);
+    let center = arena
+      ? { x: o.x + arena.boss[0] + 0.5, y: o.y + 1, z: o.z + arena.boss[1] + 0.5 }
+      : { x: o.x + Math.floor(node.w * 0.65) + 0.5, y: o.y + 1, z: o.z + Math.floor(node.l / 2) + 0.5 };
     dgSummon(server, level, run, node, boss, `CustomName:'"${b.name}"',CustomNameVisible:1b,Glowing:1b`, center);
     let minions = Math.round(DG.bossMinionCount * mobScale);
-    for (let i = 0; i < minions; i++) dgSummon(server, level, run, node, dgPickMob(theme.minions));
+    for (let i = 0; i < minions; i++) {
+      // in an arena the minions stand around the boss (the plain-room spots may be outside the arena floor)
+      let near = arena ? { x: center.x + (Math.random() < 0.5 ? -4 : 4), y: center.y, z: center.z + Math.floor(Math.random() * 9) - 4 } : null;
+      dgSummon(server, level, run, node, dgPickMob(theme.minions), null, near);
+    }
     return false;
   }
   if (node.type === "treasure") {
@@ -910,6 +1014,11 @@ const dgShowMap = (player, run) => {
 const dgPlaceInRoom = (server, player, run) => {
   let node = run.map.nodes[run.current];
   let o = dgRoomOrigin(run, node);
+  let arena = dgArenaOf(run, node);
+  if (arena) {
+    player.teleportTo(server.getLevel(DG.dimension), o.x + arena.enter[0] + 0.5, o.y + 1, o.z + arena.enter[1] + 0.5, [], -90.0, 0.0);
+    return;
+  }
   player.teleportTo(server.getLevel(DG.dimension), o.x + 2.5, o.y + 1, o.z + Math.floor(node.l / 2) + 0.5, [], -90.0, 0.0);
 };
 
@@ -950,7 +1059,7 @@ const dgOpenDoors = (server, run) => {
   if (node.type === "elite") dgChest(server, run, node, DG.loot.elite);
   if (node.type === "boss") {
     dgChest(server, run, node, DG.loot.boss);
-    dgTellRun(server, run, "보스를 쓰러뜨렸습니다! 보상을 챙기고 모두 동쪽의 귀환 문으로 들어가세요.", "gold");
+    dgTellRun(server, run, `보스를 쓰러뜨렸습니다! 보상을 챙기고 모두 ${dgArenaOf(run, node) ? "에메랄드" : "동쪽의"} 귀환 문으로 들어가세요.`, "gold");
   } else if (node.type === "combat" || node.type === "elite") {
     dgTellRun(server, run, "방을 정리했습니다. 동쪽 문이 열렸습니다. 모두 문에 들어가면 출발합니다.", "green");
   }
@@ -1119,7 +1228,7 @@ const dgUpdateRun = (server, run) => {
     let bz = Math.floor(p.z);
     if (by < o.y + 1 || by > o.y + 3) return;
     for (let i = 0; i < doors.length; i++) {
-      if (bx >= doors[i].x && (bz === doors[i].z || bz === doors[i].z + 1)) {
+      if (bx >= doors[i].x && bx <= doors[i].x + DG.doorDepth && (bz === doors[i].z || bz === doors[i].z + 1)) {
         votes[i]++;
         inDoor++;
         return;

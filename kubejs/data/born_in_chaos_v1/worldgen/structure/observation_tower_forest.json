@@ -1,4 +1,10 @@
 {
+  "neoforge:conditions": [
+    {
+      "type": "neoforge:mod_loaded",
+      "modid": "born_in_chaos_v1"
+    }
+  ],
   "type": "minecraft:jigsaw",
   "start_pool": "born_in_chaos_v1:observation_tower_forest",
   "size": 1,

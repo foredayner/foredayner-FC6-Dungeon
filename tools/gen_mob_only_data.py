@@ -23,6 +23,11 @@ def jars(args):
         yield from (sorted(p.glob("*.jar")) if p.is_dir() else [p])
 
 
+def only_if_loaded(data, mod):
+    """Ignored when the mod is missing (else the world would not load: the override names the mod's own types)."""
+    return {"neoforge:conditions": [{"type": "neoforge:mod_loaded", "modid": mod}], **data}
+
+
 def write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -35,7 +40,7 @@ def main(args):
             for name in z.namelist():
                 m = MODIFIER.match(name)
                 if m and m.group(1) in MODS:
-                    write(OUT / m.group(1) / "neoforge" / "biome_modifier" / m.group(2), {"type": "neoforge:none"})
+                    write(OUT / m.group(1) / "neoforge" / "biome_modifier" / m.group(2), only_if_loaded({"type": "neoforge:none"}, m.group(1)))
                     counts[m.group(1)] = counts.get(m.group(1), 0) + 1
                     continue
                 m = STRUCTURE.match(name)
@@ -45,7 +50,7 @@ def main(args):
                         print(f"skipped (no biomes field): {name}")
                         continue
                     data["biomes"] = []
-                    write(OUT / m.group(1) / "worldgen" / "structure" / m.group(2), data)
+                    write(OUT / m.group(1) / "worldgen" / "structure" / m.group(2), only_if_loaded(data, m.group(1)))
                     counts[m.group(1)] = counts.get(m.group(1), 0) + 1
     for ns in MODS:
         print(f"{ns}: {counts.get(ns, 0)} files")
