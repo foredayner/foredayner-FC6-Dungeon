@@ -11,51 +11,83 @@ console.info("[FC6-Dungeon] no_grief.js loaded");
 // the game (not /reload).
 // Cataclysm bosses skip this check when their config says to ignore mobGriefing: set every
 // `ignore_mobgriefing` in config/cataclysm-common.toml to false (see README).
+//
+// These listeners run for every entity in every world, so each one is wrapped: an error is logged once and
+// never stops the game. KubeJS shows some vanilla methods as properties (entity.level, level.dimension),
+// depending on its version, so both forms are handled.
 
 const NG_DIMENSION = "fc6dungeon:dungeon";
+const ngErrors = {};
 
-const ngInDungeon = (level) => {
-  try {
-    return level != null && String(level.dimension().location()) === NG_DIMENSION;
-  } catch (err) {
-    return false;
-  }
+const ngLog = (where, err) => {
+  if (ngErrors[where]) return;
+  ngErrors[where] = true;
+  console.error(`[FC6-Dungeon] no_grief.js ${where}: ${err}`);
 };
 
-NativeEvents.onEvent(Java.loadClass("net.neoforged.neoforge.event.entity.EntityMobGriefingEvent"), (e) => {
-  let entity = e.getEntity();
-  if (entity != null && ngInDungeon(entity.level())) e.setCanGrief(false);
-});
+/** A value that KubeJS may show as a method or as a property. */
+const ngGet = (obj, name) => {
+  let v = obj[name];
+  return typeof v === "function" ? obj[name]() : v;
+};
 
-NativeEvents.onEvent(Java.loadClass("net.neoforged.neoforge.event.entity.living.LivingDestroyBlockEvent"), (e) => {
-  let entity = e.getEntity();
-  if (entity != null && ngInDungeon(entity.level())) e.setCanceled(true);
-});
+const ngInDungeon = (level) => {
+  if (level == null) return false;
+  let dim = ngGet(level, "dimension");
+  if (dim == null) return false;
+  let id = typeof dim.location === "function" ? dim.location() : dim;
+  return String(id) === NG_DIMENSION;
+};
 
-NativeEvents.onEvent(Java.loadClass("net.neoforged.neoforge.event.level.ExplosionEvent$Detonate"), (e) => {
-  if (ngInDungeon(e.getLevel())) e.getAffectedBlocks().clear();
-});
+const ngEntityInDungeon = (entity) => entity != null && ngInDungeon(ngGet(entity, "level"));
+
+const ngIsPlayer = (entity) => {
+  let p = ngGet(entity, "player");
+  if (p === true || p === false) return p;
+  return ngGet(entity, "isPlayer") === true;
+};
 
 const $NgPriority = Java.loadClass("net.neoforged.bus.api.EventPriority");
 
+NativeEvents.onEvent(Java.loadClass("net.neoforged.neoforge.event.entity.EntityMobGriefingEvent"), (e) => {
+  try {
+    if (ngEntityInDungeon(e.getEntity())) e.setCanGrief(false);
+  } catch (err) {
+    ngLog("mobGriefing", err);
+  }
+});
+
+NativeEvents.onEvent(Java.loadClass("net.neoforged.neoforge.event.entity.living.LivingDestroyBlockEvent"), (e) => {
+  try {
+    if (ngEntityInDungeon(e.getEntity())) e.setCanceled(true);
+  } catch (err) {
+    ngLog("destroyBlock", err);
+  }
+});
+
+NativeEvents.onEvent(Java.loadClass("net.neoforged.neoforge.event.level.ExplosionEvent$Detonate"), (e) => {
+  try {
+    if (ngInDungeon(e.getLevel())) e.getAffectedBlocks().clear();
+  } catch (err) {
+    ngLog("explosion", err);
+  }
+});
+
 NativeEvents.onEvent($NgPriority.HIGHEST, Java.loadClass("net.neoforged.neoforge.event.entity.living.LivingDeathEvent"), (e) => {
-  let entity = e.getEntity();
-  if (entity == null || !ngInDungeon(entity.level())) return;
-  let isPlayer = false;
   try {
-    isPlayer = entity.isPlayer();
+    let entity = e.getEntity();
+    if (!ngEntityInDungeon(entity) || !ngIsPlayer(entity)) return;
+    e.setCanceled(true);
+    entity.setHealth(entity.getMaxHealth());
+    try {
+      entity.removeAllEffects();
+      entity.clearFire();
+      entity.resetFallDistance();
+    } catch (err) {
+      // cosmetic: the player is already safe
+    }
+    entity.addTag("fc6dg_downed");
   } catch (err) {
-    isPlayer = false;
+    ngLog("death", err);
   }
-  if (!isPlayer) return;
-  e.setCanceled(true);
-  entity.setHealth(entity.getMaxHealth());
-  try {
-    entity.removeAllEffects();
-    entity.clearFire();
-    entity.resetFallDistance();
-  } catch (err) {
-    // cosmetic: the player is already safe
-  }
-  entity.addTag("fc6dg_downed");
 });

@@ -29,8 +29,12 @@ const $MoEntityType = Java.loadClass("net.minecraft.world.entity.EntityType");
 /** "namespace:path" of the entity's type. */
 const moTypeId = (entity) => String(moTry(() => $MoEntityType.getKey(entity.getType())) || moTry(() => entity.type) || "");
 
+/** "namespace:path" of a level (KubeJS shows `dimension` as a method or as a property, by version). */
 const moDimension = (level) =>
-  String(moTry(() => level.dimension().location()) || moTry(() => level.dimension) || "");
+  moTry(() => {
+    let dim = typeof level.dimension === "function" ? level.dimension() : level.dimension;
+    return String(typeof dim.location === "function" ? dim.location() : dim);
+  }) || "";
 
 const moIsLiving = (entity) => {
   let living = moTry(() => entity.isLiving());
@@ -45,13 +49,24 @@ const moHasAllowTag = (entity) => {
 };
 
 EntityEvents.spawned((e) => {
+  let remove = false;
+  try {
+    remove = moShouldRemove(e);
+  } catch (err) {
+    console.error(`[FC6-Dungeon] mob_only.js: ${err}`);
+  }
+  if (remove) e.cancel(); // outside the try: cancel() ends the event by throwing
+});
+
+/** True when the joining entity is one of the dungeon mods' mobs outside the dungeon. */
+const moShouldRemove = (e) => {
   let entity = e.entity;
   let id = moTypeId(entity);
   let ns = id.split(":")[0];
-  if (MOB_ONLY.mods.indexOf(ns) < 0) return;
-  if (moDimension(e.level) === MOB_ONLY.dimension) return;
-  if (!moIsLiving(entity) || moTry(() => entity.isPlayer()) === true) return;
-  if (moHasAllowTag(entity)) return;
+  if (MOB_ONLY.mods.indexOf(ns) < 0) return false;
+  if (moDimension(e.level) === MOB_ONLY.dimension) return false;
+  if (!moIsLiving(entity) || moTry(() => entity.isPlayer()) === true) return false;
+  if (moHasAllowTag(entity)) return false;
   if (MOB_ONLY.log) console.info(`[FC6-Dungeon] removed ${id} in ${moDimension(e.level)}`);
-  e.cancel();
-});
+  return true;
+};

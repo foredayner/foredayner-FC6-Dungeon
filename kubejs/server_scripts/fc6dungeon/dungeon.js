@@ -1151,7 +1151,7 @@ const dgStart = (player, seed, theme) => {
     dgSay(player, `시작할 수 없습니다. ${problems.join(", ")}`, "red");
     return 0;
   }
-  let slot = data.freeSlots.length > 0 ? data.freeSlots.shift() : data.nextSlot++;
+  let slot = Math.round(data.freeSlots.length > 0 ? data.freeSlots.shift() : data.nextSlot++);
   let run = {
     id: `run${slot}`,
     slot: slot,
