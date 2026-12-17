@@ -85,6 +85,32 @@ KubeJS 스크립트 1개와 차원 데이터만으로 되어 있어서, 모드�
 - `maxPartySize`, `inviteSeconds`, `countdownSeconds`: 파티 최대 인원, 초대 유효 시간, 출발 카운트다운
 - `mobsPerExtraPlayer`, `bossHealthPerExtraPlayer`: 인원 보정
 
+## 몬스터 모드 (몬스터만 쓰기)
+
+아래 7개 모드는 **몬스터만** 던전에서 쓰고, 바이옴·구조물·자연 스폰은 끕니다.
+
+- 잔몹: Born in Chaos, Mobs of Mythology, The Aether, Species
+- 보스: Legendary Monsters, L_Ender's Cataclysm, Mowzie's Mobs
+
+| 파일 | 하는 일 |
+| --- | --- |
+| `kubejs/server_scripts/fc6dungeon/mob_only.js` | 이 모드들의 몬스터가 던전 차원 밖에서 생기면 바로 없앱니다(자연 스폰, 스포너, 스폰 알, 이벤트, 옛 청크에 저장된 몹). 무기 투사체 같은 것은 건드리지 않습니다. 시험할 때는 `{Tags:["fc6allow"]}`를 붙여 소환하면 밖에서도 남습니다. |
+| `kubejs/data/<모드>/neoforge/biome_modifier/` | 모드의 자연 스폰, 광석, 나무, 꽃을 끕니다. |
+| `kubejs/data/<모드>/worldgen/structure/` | 모드 구조물이 **새로 만들어지는 청크**에 생기지 않게 합니다(이미 만들어진 곳에 있는 구조물은 남습니다). |
+| `kubejs/startup_scripts/fc6dungeon/no_grief.js` | 던전 차원 안에서는 몹이 블록을 부수지 못하고, 폭발도 블록을 부수지 않습니다. 밖의 `mobGriefing` 규칙은 그대로입니다. |
+| `tools/gen_mob_only_data.py` | 위 데이터 파일을 모드 jar에서 다시 만듭니다. 모드를 업데이트하면 `python3 tools/gen_mob_only_data.py <mods 폴더>`로 다시 돌립니다. |
+
+### 설정 파일에서 바꿀 것
+
+1. **The Aether 포탈 끄기:** 월드의 `serverconfig/aether-server.toml`(새 월드용은 `defaultconfigs/aether-server.toml`)에서
+   ```toml
+   [modpack]
+       disable_aether_portal = true
+   ```
+2. **Cataclysm 보스가 블록 부수기:** `config/cataclysm-common.toml`에서 `ignore_mobgriefing = true` 를 모두 `false` 로 바꿉니다. 그래야 `no_grief.js`가 막을 수 있습니다.
+
+`no_grief.js`는 시작 스크립트라서 고친 뒤에는 게임을 재시작해야 합니다. 데이터 파일은 새 월드에서 확인하는 것이 확실합니다.
+
 ## 테스트 체크리스트
 
 1. `logs/kubejs/server.log`에 `[FC6-Dungeon] dungeon.js loaded`가 있고 ERROR가 없다.
@@ -101,6 +127,9 @@ KubeJS 스크립트 1개와 차원 데이터만으로 되어 있어서, 모드�
 12. 던전 밖에서 `/dungeon leave` 는 거절되고, 던전 안에서는 빠져나온다.
 13. 뒤돌면 홀로그램 지도가 보이고, 방을 옮길 때마다 지금 방 표시와 금색 경로가 갱신된다. 이전 방의 지도는 사라진다.
 14. 문 위에 다음 방 글자가, 화면 위에 보스바가 보이고, 던전이 끝나면 둘 다 사라진다.
+
+15. (몬스터 모드) 새 월드에서 몇 분 돌아다녀도 7개 모드의 몬스터와 구조물이 보이지 않는다. 스폰 알로 꺼낸 몬스터는 바로 사라진다.
+16. (몬스터 모드) `/execute in fc6dungeon:dungeon run summon cataclysm:ignis ~ ~ ~` 처럼 던전 차원에서 소환한 보스는 남고, 공격해도 방 벽이 부서지지 않는다.
 
 ## 2차 이후
 
