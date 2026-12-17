@@ -62,6 +62,8 @@ const DG = {
   // exit doors: an alcove behind every door (2 wide, 3 high, doorDepth deep), lined with doorBlock
   doorDepth: 2,
   doorBlock: "minecraft:emerald_block",
+  // taking a finished run apart: blocks looked at per tick (spread over many ticks so the game does not freeze)
+  cleanupBlocksPerTick: 10000,
 };
 
 // name, chat colour, block over the door, icon on the hologram map, boss bar colour
@@ -459,11 +461,7 @@ const dgIsDungeon = (level) => String(level.dimension) === DG.dimension;
 
 /** Builds one room: hollow box, lights in the ceiling, pillars, closed exit doors with a marker over each. */
 const dgBuildRoom = (level, run, node) => {
-  let arena = dgArenaOf(run, node);
-  if (arena) {
-    dgBuildArena(level, run, node, arena);
-    return;
-  }
+  if (dgArenaOf(run, node)) return; // built piece by piece in the background (dgArenaWork)
   let o = dgRoomOrigin(run, node);
   let p = dgTheme(run).palette[node.type] || DG_PALETTE[node.type];
   let x2 = o.x + node.w - 1;
@@ -529,45 +527,106 @@ const dgArenaBase = (run, node, arena) => {
   return { x: o.x, y: o.y - arena.floor, z: o.z };
 };
 
-/** Places the arena's template pieces, takes out the marker blocks and adds the return door. */
-const dgBuildArena = (level, run, node, arena) => {
+/** The boss node of a run when it fights in an arena, else null. */
+const dgArenaNode = (run) => {
+  let node = run.map.nodes[run.map.nodes.length - 1];
+  return dgArenaOf(run, node) ? node : null;
+};
+
+/**
+ * Builds one step of a run's arena: a template piece per call, then the marker blocks out and the return door.
+ * Called every tick while the run is on its way, so the arena is ready long before the boss room without one
+ * big freeze. Returns false once the arena is done (run.arenaStep counts the steps, kept with the run).
+ */
+const dgArenaWork = (level, run) => {
+  let node = dgArenaNode(run);
+  if (!node) return false;
+  let arena = dgArenaOf(run, node);
+  let step = run.arenaStep || 0;
+  if (step > arena.pieces.length) return false;
   let b = dgArenaBase(run, node, arena);
-  let manager = level.getServer().getStructureManager();
-  arena.pieces.forEach((piece) => {
+  if (step < arena.pieces.length) {
+    let piece = arena.pieces[step];
     dgStep(`구조물 ${piece[0]}`, () => {
       let pos = new $DgBlockPos(b.x + piece[1], b.y + piece[2], b.z + piece[3]);
-      let template = manager.get($DgRL.parse(piece[0]));
+      let template = level.getServer().getStructureManager().get($DgRL.parse(piece[0]));
       if (!template.isPresent()) throw `구조물 템플릿 없음: ${piece[0]}`;
       template.get().placeInWorld(level, pos, pos, new $DgPlaceSettings(), level.getRandom(), 2);
     });
-  });
-  arena.remove.forEach((r) => dgSet(level, b.x + r[0], b.y + r[1], b.z + r[2], "minecraft:air"));
-  dgBuildDoors(level, run, node);
+  } else {
+    arena.remove.forEach((r) => dgSet(level, b.x + r[0], b.y + r[1], b.z + r[2], "minecraft:air"));
+    dgBuildDoors(level, run, node);
+  }
+  run.arenaStep = step + 1;
+  return true;
 };
 
-/** Removes a room and everything around it (mobs, items, chests). */
-const dgClearRoom = (level, run, node) => {
-  let o = dgRoomOrigin(run, node);
-  let air = dgState("minecraft:air");
+/** Finishes a run's arena at once (when the run reaches the boss before the background work is done). */
+const dgFinishArena = (level, run) => {
+  let guard = 0;
+  while (dgArenaWork(level, run) && guard++ < 100);
+};
+
+/** The block box a room takes (walls, door alcoves; the whole structure for an arena), inclusive. */
+const dgClearBounds = (run, node) => {
   let arena = dgArenaOf(run, node);
   if (arena) {
     let b = dgArenaBase(run, node, arena);
-    for (let x = b.x; x < b.x + arena.size[0]; x++) {
-      for (let z = b.z; z < b.z + arena.size[2]; z++) {
-        for (let y = b.y; y < b.y + arena.size[1]; y++) {
-          let pos = new $DgBlockPos(x, y, z);
-          if (!level.getBlockState(pos).isAir()) level.setBlock(pos, air, 2);
-        }
-      }
-    }
-    return;
+    return { x0: b.x, x1: b.x + arena.size[0] - 1, y0: b.y, y1: b.y + arena.size[1] - 1, z0: b.z, z1: b.z + arena.size[2] - 1 };
   }
-  for (let x = o.x; x <= o.x + node.w + DG.doorDepth; x++) {
-    for (let z = o.z; z < o.z + node.l; z++) {
-      for (let y = o.y; y < o.y + dgHeight(node); y++) {
-        let pos = new $DgBlockPos(x, y, z);
-        if (!level.getBlockState(pos).isAir()) level.setBlock(pos, air, 2);
-      }
+  let o = dgRoomOrigin(run, node);
+  return { x0: o.x, x1: o.x + node.w + DG.doorDepth, y0: o.y, y1: o.y + dgHeight(node) - 1, z0: o.z, z1: o.z + node.l - 1 };
+};
+
+/** Turns one x slice of a box into air. Returns how many positions it looked at. */
+const dgClearSlice = (level, box, x) => {
+  let air = dgState("minecraft:air");
+  for (let z = box.z0; z <= box.z1; z++) {
+    for (let y = box.y0; y <= box.y1; y++) {
+      let pos = new $DgBlockPos(x, y, z);
+      if (!level.getBlockState(pos).isAir()) level.setBlock(pos, air, 2);
+    }
+  }
+  return (box.z1 - box.z0 + 1) * (box.y1 - box.y0 + 1);
+};
+
+/** Removes a room at once (blocks only; mobs and items are removed by dgEndRun). */
+const dgClearRoom = (level, run, node) => {
+  let box = dgClearBounds(run, node);
+  for (let x = box.x0; x <= box.x1; x++) dgClearSlice(level, box, x);
+};
+
+/**
+ * Takes finished runs apart a little every tick (DG.cleanupBlocksPerTick). The jobs are saved, so a restart
+ * goes on where it stopped; the run's slot is freed only when its rooms are gone.
+ */
+const dgCleanupWork = (server) => {
+  let data = dgData(server);
+  if (data.cleanups.length === 0) return;
+  let level = server.getLevel(DG.dimension);
+  let budget = DG.cleanupBlocksPerTick;
+  while (budget > 0 && data.cleanups.length > 0) {
+    let job = data.cleanups[0];
+    let node = job.run.map.nodes[job.node];
+    if (!node) {
+      data.cleanups.shift();
+      data.freeSlots.push(job.run.slot);
+      dgSave(server);
+      continue;
+    }
+    let box = dgClearBounds(job.run, node);
+    if (job.x === null || job.x === undefined) job.x = box.x0;
+    let done = false;
+    dgStep("방 정리", () => {
+      budget -= dgClearSlice(level, box, job.x);
+      done = true;
+    });
+    if (!done) budget = 0;
+    job.x++;
+    if (job.x > box.x1) {
+      job.node++;
+      job.x = null;
+      dgSave(server);
     }
   }
 };
@@ -616,6 +675,7 @@ const dgData = (server) => {
     if (!dgCache.nextSlot) dgCache.nextSlot = 0;
     if (!dgCache.runs) dgCache.runs = {}; // run id -> run
     if (!dgCache.players) dgCache.players = {}; // player uuid -> run id (players still in their run)
+    if (!dgCache.cleanups) dgCache.cleanups = []; // finished runs whose rooms are still being taken apart
     if (!dgCache.respawns) dgCache.respawns = {}; // player uuid -> { home, xp } for players who died in the dungeon
     // runs saved by the first (solo) test version have no member list: forget them
     Object.keys(dgCache.runs).forEach((id) => {
@@ -1028,6 +1088,7 @@ const dgEnterRoom = (server, run, nodeId, players) => {
   let node = run.map.nodes[nodeId];
   run.current = nodeId;
   run.visited.push(nodeId);
+  if (dgArenaOf(run, node)) dgFinishArena(level, run);
   run.open = false;
   delete dgCountdowns[run.id];
   players.forEach((p) => dgPlaceInRoom(server, p, run));
@@ -1146,7 +1207,8 @@ const dgEndRun = (server, run, reason) => {
   delete data.runs[run.id];
   delete dgCountdowns[run.id];
   members.forEach((key) => delete data.players[key]);
-  data.freeSlots.push(run.slot);
+  // the slot is freed once dgCleanupWork has taken the rooms apart
+  data.cleanups.push({ run: { slot: run.slot, originX: run.originX, originZ: run.originZ, map: run.map }, node: 0, x: null });
   dgSave(server);
   members.forEach((key) => {
     let p = dgPlayer(server, key);
@@ -1174,7 +1236,6 @@ const dgEndRun = (server, run, reason) => {
       }
     }
   });
-  dgStep("방 정리", () => run.map.nodes.forEach((node) => dgClearRoom(level, run, node)));
 };
 
 /** Takes one player out of their run ("leave" or "dead"). The run ends when nobody is left. */
@@ -1490,6 +1551,12 @@ ServerEvents.tick((e) => {
   dgTicks++;
   let server = e.server;
   dgHandleDowned(server);
+  dgStep("던전 정리", () => dgCleanupWork(server));
+  let level = server.getLevel(DG.dimension);
+  let all = dgData(server).runs;
+  Object.keys(all).forEach((id) => {
+    if (all[id]) dgStep("경기장 짓기", () => dgArenaWork(level, all[id]));
+  });
   if (dgTicks % 5 !== 0) return;
   let runs = dgData(server).runs;
   Object.keys(runs).forEach((id) => {
