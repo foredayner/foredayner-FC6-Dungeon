@@ -135,9 +135,9 @@ const DG_THEMES = {
     ],
     bosses: [
       { id: "cataclysm:maledictus", name: "말레딕투스", health: 420 },
-      { id: "legendary_monsters:beheaded_knight", name: "목 없는 기사", health: 195 },
-      { id: "legendary_monsters:resurrected_knight", name: "되살아난 기사", health: 190 },
-      { id: "legendary_monsters:posessed_paladin", name: "빙의된 성기사", health: 170 },
+      { id: "legendary_monsters:beheaded_knight", name: "목 없는 기사", health: 195, arena: "collapsed_kingdom" },
+      { id: "legendary_monsters:resurrected_knight", name: "되살아난 기사", health: 190, arena: "collapsed_kingdom" },
+      { id: "legendary_monsters:posessed_paladin", name: "빙의된 성기사", health: 170, arena: "collapsed_kingdom" },
       { id: "born_in_chaos_v1:lord_the_headless", name: "머리 없는 영주", health: 300 },
       { id: "born_in_chaos_v1:krampus", name: "크람푸스", health: 250 },
     ],
@@ -172,7 +172,7 @@ const DG_THEMES = {
       { id: "cataclysm:ignis", name: "이그니스", health: 450, arena: "burning_arena" },
       { id: "cataclysm:netherite_monstrosity", name: "네더라이트 몬스트로시티", health: 600 },
       { id: "legendary_monsters:withered_abomination", name: "위더 괴물", health: 190 },
-      { id: "legendary_monsters:lava_eater", name: "용암 포식자", health: 170 },
+      { id: "legendary_monsters:lava_eater", name: "용암 포식자", health: 170, arena: "lava_eater_spawn" },
     ],
     minions: [{ id: "minecraft:blaze" }, { id: "born_in_chaos_v1:firelight" }],
     palette: {
@@ -201,9 +201,9 @@ const DG_THEMES = {
       { id: "minecraft:stray", hand: "minecraft:bow", armor: "iron", health: 40 },
     ],
     bosses: [
-      { id: "legendary_monsters:frostbitten_golem", name: "서리 골렘", health: 220 },
+      { id: "legendary_monsters:frostbitten_golem", name: "서리 골렘", health: 220, arena: "frostbitten_temple" },
       { id: "mowziesmobs:frostmaw", name: "프로스트모", health: 250 },
-      { id: "legendary_monsters:skeletosaurus", name: "해골 공룡", health: 200 },
+      { id: "legendary_monsters:skeletosaurus", name: "해골 공룡", health: 200, arena: "skeletosaurus_nest" },
     ],
     minions: [{ id: "minecraft:stray", hand: "minecraft:bow" }, { id: "cataclysm:draugr" }],
     palette: {
@@ -242,7 +242,7 @@ const DG_THEMES = {
     bosses: [
       { id: "legendary_monsters:overgrown_colossus", name: "이끼 거인", health: 170 },
       { id: "legendary_monsters:ancient_guardian", name: "고대 수호자", health: 170 },
-      { id: "mowziesmobs:ferrous_wroughtnaut", name: "페로스 로트넛", health: 40 },
+      { id: "mowziesmobs:ferrous_wroughtnaut", name: "페로스 로트넛", health: 40, arena: "wroughtnaut_chamber" },
     ],
     minions: [{ id: "mobs_of_mythology:kobold" }, { id: "legendary_monsters:spiky_bug" }],
     palette: {
@@ -262,6 +262,9 @@ const DG_THEME_KEYS = Object.keys(DG_THEMES);
 //   enter: where the run arrives   boss: where the boss appears   chest: the reward chest
 //   exit: the return door (2 wide along z, iron bars at x, emerald alcove behind it towards +x)
 //   remove: blocks to take out after placing (structure blocks the mod uses as spawn markers)
+// kind "room": a small open structure (a nest, a shrine) set into the middle of the plain boss room instead,
+// so the room keeps its walls, doors and entry. Air in the template is skipped. Points are [x, y, z] in the
+// template (y: where the boss / chest stands); the template's own mobs are never placed (we summon the boss).
 const DG_ARENAS = {
   burning_arena: {
     pieces: [
@@ -284,6 +287,63 @@ const DG_ARENAS = {
       [42, 32, 16],
       [46, 47, 37],
       [42, 32, 68],
+    ],
+  },
+  // Legendary Monsters: the knights' hall (stone and indestructible walls, a roof 21 blocks up)
+  collapsed_kingdom: {
+    pieces: [["legendary_monsters:collapsed_kingdom_arena", 0, 0, 0]],
+    size: [47, 25, 58],
+    floor: 3,
+    enter: [23, 18],
+    boss: [23, 32],
+    chest: [23, 24],
+    exit: [43, 27],
+    remove: [
+      [19, 24, 2],
+      [23, 24, 6],
+    ],
+  },
+  // Mowzie's Mobs: the Wroughtnaut's walled chamber (open to the west, where the run comes in)
+  wroughtnaut_chamber: {
+    kind: "room",
+    template: "mowziesmobs:wroughtnaut_chamber",
+    size: [19, 7, 19],
+    boss: [9, 1, 9],
+    chest: [9, 1, 9],
+    remove: [],
+  },
+  // Legendary Monsters: the Frostbitten Golem's domed shrine
+  frostbitten_temple: {
+    kind: "room",
+    template: "legendary_monsters:frostbitten_temple2",
+    size: [21, 14, 21],
+    boss: [12, 1, 10],
+    chest: [10, 1, 10],
+    remove: [],
+  },
+  // Legendary Monsters: the Lava Eater's basalt nest
+  lava_eater_spawn: {
+    kind: "room",
+    template: "legendary_monsters:lava_eater_spawn",
+    size: [19, 9, 19],
+    boss: [9, 1, 9],
+    chest: [9, 1, 9],
+    remove: [
+      [3, 1, 1],
+      [14, 1, 15],
+    ],
+  },
+  // Legendary Monsters: the Skeletosaurus' bone nest (the boss sleeps on the mound in the middle)
+  skeletosaurus_nest: {
+    kind: "room",
+    template: "legendary_monsters:skeletosaurus_nest",
+    size: [29, 12, 29],
+    boss: [14, 3, 14],
+    chest: [9, 1, 14],
+    remove: [
+      [3, 1, 8],
+      [27, 1, 20],
+      [12, 2, 18],
     ],
   },
 };
@@ -513,12 +573,48 @@ const dgBuildDoors = (level, run, node) => {
 };
 
 const $DgPlaceSettings = Java.loadClass("net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings");
+const $DgIgnoreProcessor = Java.loadClass("net.minecraft.world.level.levelgen.structure.templatesystem.BlockIgnoreProcessor");
 
-/** The boss arena of a node, or null for a plain room. */
-const dgArenaOf = (run, node) => {
+/** The arena entry of a node's boss (either kind), or null. */
+const dgArenaEntry = (run, node) => {
   if (node.type !== "boss") return null;
   let boss = dgBossOf(run);
   return boss.arena ? DG_ARENAS[boss.arena] || null : null;
+};
+
+/** The boss arena of a node (a whole structure instead of the room), or null for a plain room. */
+const dgArenaOf = (run, node) => {
+  let arena = dgArenaEntry(run, node);
+  return arena && arena.kind !== "room" ? arena : null;
+};
+
+/** The structure set into a plain boss room (kind "room"), or null. */
+const dgDecorOf = (run, node) => {
+  let arena = dgArenaEntry(run, node);
+  return arena && arena.kind === "room" ? arena : null;
+};
+
+/** World corner of a "room" structure: centred in the room, its y 0 on the room floor. */
+const dgDecorBase = (run, node, decor) => {
+  let o = dgRoomOrigin(run, node);
+  return { x: o.x + Math.floor((node.w - decor.size[0]) / 2), y: o.y, z: o.z + Math.floor((node.l - decor.size[2]) / 2) };
+};
+
+/** A point of a "room" structure in the world (y: where to stand). */
+const dgDecorPoint = (run, node, decor, p) => {
+  let b = dgDecorBase(run, node, decor);
+  return { x: b.x + p[0], y: b.y + p[1], z: b.z + p[2] };
+};
+
+/** Places a structure template; the mod's own mobs in it are left out. */
+const dgPlaceTemplate = (level, id, x, y, z, skipAir) => {
+  let pos = new $DgBlockPos(x, y, z);
+  let template = level.getServer().getStructureManager().get($DgRL.parse(id));
+  if (!template.isPresent()) throw `구조물 템플릿 없음: ${id}`;
+  let settings = new $DgPlaceSettings();
+  settings.setIgnoreEntities(true);
+  if (skipAir) settings.addProcessor($DgIgnoreProcessor.STRUCTURE_AND_AIR);
+  template.get().placeInWorld(level, pos, pos, settings, level.getRandom(), 2);
 };
 
 /** World corner of an arena (its floor at DG.floorY). */
@@ -527,10 +623,10 @@ const dgArenaBase = (run, node, arena) => {
   return { x: o.x, y: o.y - arena.floor, z: o.z };
 };
 
-/** The boss node of a run when it fights in an arena, else null. */
+/** The boss node of a run when it fights in an arena (or a room with a structure), else null. */
 const dgArenaNode = (run) => {
   let node = run.map.nodes[run.map.nodes.length - 1];
-  return dgArenaOf(run, node) ? node : null;
+  return dgArenaEntry(run, node) ? node : null;
 };
 
 /**
@@ -541,18 +637,29 @@ const dgArenaNode = (run) => {
 const dgArenaWork = (level, run) => {
   let node = dgArenaNode(run);
   if (!node) return false;
-  let arena = dgArenaOf(run, node);
   let step = run.arenaStep || 0;
+  let decor = dgDecorOf(run, node);
+  if (decor) {
+    // the plain room is already there (built at the start): the structure goes into it in one step
+    if (step > 0) return false;
+    let b = dgDecorBase(run, node, decor);
+    dgStep(`구조물 ${decor.template}`, () => {
+      // a layer under the structure, so its lava or water (set into the floor) cannot run out below the room
+      for (let x = b.x - 1; x <= b.x + decor.size[0]; x++) {
+        for (let z = b.z - 1; z <= b.z + decor.size[2]; z++) dgSet(level, x, b.y - 1, z, DG.doorBlock);
+      }
+      dgPlaceTemplate(level, decor.template, b.x, b.y, b.z, true);
+      decor.remove.forEach((r) => dgSet(level, b.x + r[0], b.y + r[1], b.z + r[2], "minecraft:air"));
+    });
+    run.arenaStep = 1;
+    return true;
+  }
+  let arena = dgArenaOf(run, node);
   if (step > arena.pieces.length) return false;
   let b = dgArenaBase(run, node, arena);
   if (step < arena.pieces.length) {
     let piece = arena.pieces[step];
-    dgStep(`구조물 ${piece[0]}`, () => {
-      let pos = new $DgBlockPos(b.x + piece[1], b.y + piece[2], b.z + piece[3]);
-      let template = level.getServer().getStructureManager().get($DgRL.parse(piece[0]));
-      if (!template.isPresent()) throw `구조물 템플릿 없음: ${piece[0]}`;
-      template.get().placeInWorld(level, pos, pos, new $DgPlaceSettings(), level.getRandom(), 2);
-    });
+    dgStep(`구조물 ${piece[0]}`, () => dgPlaceTemplate(level, piece[0], b.x + piece[1], b.y + piece[2], b.z + piece[3], false));
   } else {
     arena.remove.forEach((r) => dgSet(level, b.x + r[0], b.y + r[1], b.z + r[2], "minecraft:air"));
     dgBuildDoors(level, run, node);
@@ -575,7 +682,8 @@ const dgClearBounds = (run, node) => {
     return { x0: b.x, x1: b.x + arena.size[0] - 1, y0: b.y, y1: b.y + arena.size[1] - 1, z0: b.z, z1: b.z + arena.size[2] - 1 };
   }
   let o = dgRoomOrigin(run, node);
-  return { x0: o.x, x1: o.x + node.w + DG.doorDepth, y0: o.y, y1: o.y + dgHeight(node) - 1, z0: o.z, z1: o.z + node.l - 1 };
+  let y0 = dgDecorOf(run, node) ? o.y - 1 : o.y; // the layer under a room structure (see dgArenaWork)
+  return { x0: o.x, x1: o.x + node.w + DG.doorDepth, y0: y0, y1: o.y + dgHeight(node) - 1, z0: o.z, z1: o.z + node.l - 1 };
 };
 
 /** Turns one x slice of a box into air. Returns how many positions it looked at. */
@@ -843,9 +951,17 @@ const dgChestBlock = () => {
 const dgChest = (server, run, node, lootTable) => {
   let o = dgRoomOrigin(run, node);
   let arena = dgArenaOf(run, node);
+  let decor = dgDecorOf(run, node);
   let x = o.x + (arena ? arena.chest[0] : Math.floor(node.w / 2));
+  let y = o.y + 1;
   let z = o.z + (arena ? arena.chest[1] : Math.floor(node.l / 2));
-  dgCommand(server, `setblock ${x} ${o.y + 1} ${z} ${dgChestBlock()}[facing=west]{LootTable:"${lootTable}"}`);
+  if (decor) {
+    let p = dgDecorPoint(run, node, decor, decor.chest);
+    x = p.x;
+    y = p.y;
+    z = p.z;
+  }
+  dgCommand(server, `setblock ${x} ${y} ${z} ${dgChestBlock()}[facing=west]{LootTable:"${lootTable}"}`);
 };
 
 const dgPickMob = (list) => list[Math.floor(Math.random() * list.length)];
@@ -883,8 +999,12 @@ const dgPopulate = (server, level, run, node, players) => {
     let boss = { id: b.id, health: healthScale > 1 && b.health ? b.health * healthScale : 0 };
     let o = dgRoomOrigin(run, node);
     let arena = dgArenaOf(run, node);
+    let decor = dgDecorOf(run, node);
+    let dp = decor ? dgDecorPoint(run, node, decor, decor.boss) : null;
     let center = arena
       ? { x: o.x + arena.boss[0] + 0.5, y: o.y + 1, z: o.z + arena.boss[1] + 0.5 }
+      : dp
+      ? { x: dp.x + 0.5, y: dp.y, z: dp.z + 0.5 }
       : { x: o.x + Math.floor(node.w * 0.65) + 0.5, y: o.y + 1, z: o.z + Math.floor(node.l / 2) + 0.5 };
     dgSummon(server, level, run, node, boss, `CustomName:'"${b.name}"',CustomNameVisible:1b,Glowing:1b`, center);
     let minions = Math.round(DG.bossMinionCount * mobScale);
@@ -1088,7 +1208,7 @@ const dgEnterRoom = (server, run, nodeId, players) => {
   let node = run.map.nodes[nodeId];
   run.current = nodeId;
   run.visited.push(nodeId);
-  if (dgArenaOf(run, node)) dgFinishArena(level, run);
+  if (dgArenaEntry(run, node)) dgFinishArena(level, run);
   run.open = false;
   delete dgCountdowns[run.id];
   players.forEach((p) => dgPlaceInRoom(server, p, run));

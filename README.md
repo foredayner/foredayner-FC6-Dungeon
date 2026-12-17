@@ -82,7 +82,10 @@ KubeJS 스크립트 1개와 차원 데이터만으로 되어 있어서, 모드�
 - `weights`: 전투/정예/보물/이벤트 확률 가중치, `eliteFromColumn`: 정예가 나오기 시작하는 열
 - `roomSizes`, `bossSize`: 방 크기, `roomHeight`, `eliteHeight`, `bossHeight`: 일반·정예·보스 방 높이(바닥과 천장 포함)
 - `combatCount`, `eliteCount`, `bossMinionCount`: 몹 수(1명 기준), `theme`: 비워 두면 시드가 테마를 고르고, 테마 키를 넣으면 늘 그 테마
-- `DG_ARENAS`: 보스 전용 구조물. 보스에 `arena`를 적으면 보스방 대신 모드 구조물을 만들고 그 안에서 싸웁니다(지금은 이그니스의 `burning_arena`). 구조물 조각, 입장·보스·상자·귀환 문 위치를 구조물 기준 좌표로 적습니다
+- `DG_ARENAS`: 보스 전용 구조물. 보스에 `arena`를 적으면 보스방 대신 모드 구조물을 만들고 그 안에서 싸웁니다. 구조물 조각, 입장·보스·상자·귀환 문 위치를 구조물 기준 좌표로 적습니다
+  - 통째로 바꾸는 투기장: 이그니스 `burning_arena`(Cataclysm), 기사 3종(목 없는 기사, 되살아난 기사, 빙의된 성기사) `collapsed_kingdom`(Legendary Monsters)
+  - `kind: "room"`: 작은 구조물을 기본 보스방 가운데에 넣습니다(벽·문·입구는 그대로). 페로스 로트넛 `wroughtnaut_chamber`(Mowzie's), 서리 골렘 `frostbitten_temple`, 용암 포식자 `lava_eater_spawn`, 해골 공룡 `skeletosaurus_nest`(Legendary Monsters)
+  - 구조물에 원래 들어 있는 몹은 넣지 않고(보스는 던전이 소환), 구조물 속 바닐라 상자와 표시용 블록은 지웁니다
 - `DG_THEMES`: 테마별 잔몹·정예·보스·보스 졸개 목록과 방 블록. 보스는 시드가 테마 목록에서 하나 고릅니다. 혼자일 때는 모드 기본 체력, 파티면 `health` × 인원 보정
 - `loot`: 보상 상자 루트 테이블, `chestBlock`: 보상 상자 블록(Lootr가 없으면 일반 상자)
 - `maxPartySize`, `inviteSeconds`, `countdownSeconds`: 파티 최대 인원, 초대 유효 시간, 출발 카운트다운
