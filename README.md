@@ -16,7 +16,8 @@ KubeJS 스크립트 1개와 차원 데이터만으로 되어 있어서, 모드�
 | 명령어 | 설명 |
 |---|---|
 | `/dungeon` | 무작위 시드로 던전에 들어갑니다 |
-| `/dungeon seed <숫자>` | 정한 시드로 들어갑니다. 같은 시드 = 같은 지도, 방 종류, 방 모양 |
+| `/dungeon seed <숫자>` | 정한 시드로 들어갑니다. 같은 시드 = 같은 지도, 방 종류, 방 모양, 테마, 보스 |
+| `/dungeon theme <테마> [숫자]` | 테마를 정해서 들어갑니다(`graveyard` 묘지, `lava` 용암, `ice` 얼음, `ruins` 유적). 숫자를 주면 그 시드로 |
 | `/dungeon map` | 지도를 채팅에 보여 줍니다 |
 | `/dungeon leave` | (던전 안에서만) 던전에서 나와 들어오기 전 위치로 돌아갑니다(파티는 계속 진행). 던전에 갇혔을 때는 월드 스폰으로 탈출합니다 |
 | `/dungeon invite <이름>` | 파티에 초대합니다(초대한 사람이 파티장, 최대 4명) |
@@ -79,8 +80,9 @@ KubeJS 스크립트 1개와 차원 데이터만으로 되어 있어서, 모드�
 
 - `columns`: 열 수(경로의 방 수), `minRooms`/`maxRooms`: 열당 방 수
 - `weights`: 전투/정예/보물/이벤트 확률 가중치, `eliteFromColumn`: 정예가 나오기 시작하는 열
-- `roomSizes`, `bossSize`, `roomHeight`: 방 크기
-- `combatMobs`, `eliteMobs`, `boss`, `bossMinions`: 몹 구성
+- `roomSizes`, `bossSize`: 방 크기, `roomHeight`, `eliteHeight`, `bossHeight`: 일반·정예·보스 방 높이(바닥과 천장 포함)
+- `combatCount`, `eliteCount`, `bossMinionCount`: 몹 수(1명 기준), `theme`: 비워 두면 시드가 테마를 고르고, 테마 키를 넣으면 늘 그 테마
+- `DG_THEMES`: 테마별 잔몹·정예·보스·보스 졸개 목록과 방 블록. 보스는 시드가 테마 목록에서 하나 고릅니다. 혼자일 때는 모드 기본 체력, 파티면 `health` × 인원 보정
 - `loot`: 보상 상자 루트 테이블, `chestBlock`: 보상 상자 블록(Lootr가 없으면 일반 상자)
 - `maxPartySize`, `inviteSeconds`, `countdownSeconds`: 파티 최대 인원, 초대 유효 시간, 출발 카운트다운
 - `mobsPerExtraPlayer`, `bossHealthPerExtraPlayer`: 인원 보정

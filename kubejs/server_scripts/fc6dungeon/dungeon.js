@@ -2,7 +2,8 @@ console.info("[FC6-Dungeon] dungeon.js loaded");
 
 // FC6-Dungeon: a short Slay-the-Spire style run, alone or as a party.
 //   /dungeon                   start a run with a random seed (alone, or as party leader with the whole party)
-//   /dungeon seed <n>          start with seed n (same seed = same map, rooms and room types)
+//   /dungeon seed <n>          start with seed n (same seed = same map, rooms, room types, theme and boss)
+//   /dungeon theme <theme> [n] start with this theme (graveyard, lava, ice, ruins), seed n or a random one
 //   /dungeon map               show the map in chat (only on request; the rooms show a hologram map)
 //   /dungeon leave             leave the run (the others go on)
 //   /dungeon invite <player>   invite a player to your party (you become the leader)
@@ -31,28 +32,16 @@ const DG = {
   slotSpacing: 1000, // distance between two runs in the dungeon dimension
   roomSpacing: 64, // distance between two rooms of a run
   floorY: 64,
-  roomHeight: 7, // inside height + floor and ceiling
+  roomHeight: 7, // inside height + floor and ceiling (combat, treasure and event rooms)
+  eliteHeight: 9, // elite rooms: big mobs up to 4.4 blocks tall
+  bossHeight: 13, // boss rooms: bosses up to 6 blocks tall (Endersent)
   roomSizes: [15, 17, 19, 21], // odd sizes, chosen by the seed
-  bossSize: 25,
-  // mobs
+  bossSize: 31, // Frostmaw is 4 blocks wide
+  // mobs: the lists are per theme (DG_THEMES below)
   combatCount: [3, 5], // mobs in the first and in the last combat room before the boss
-  combatMobs: [
-    { id: "minecraft:zombie" },
-    { id: "minecraft:husk" },
-    { id: "minecraft:spider" },
-    { id: "minecraft:skeleton", hand: "minecraft:bow" },
-    { id: "minecraft:stray", hand: "minecraft:bow" },
-  ],
-  eliteMobs: [
-    { id: "minecraft:zombie", health: 40, armor: "iron", hand: "minecraft:iron_sword" },
-    { id: "minecraft:zombie", health: 40, armor: "iron", hand: "minecraft:iron_axe" },
-    { id: "minecraft:skeleton", health: 30, armor: "chainmail", hand: "minecraft:bow" },
-  ],
-  boss: { id: "minecraft:ravager", health: 150, name: "던전 보스" },
-  bossMinions: [
-    { id: "minecraft:pillager", hand: "minecraft:crossbow" },
-    { id: "minecraft:pillager", hand: "minecraft:crossbow" },
-  ],
+  eliteCount: 2, // mobs in an elite room (one player)
+  bossMinionCount: 2, // minions next to the boss (one player)
+  theme: null, // null: the seed picks the theme; or a key of DG_THEMES to always use that theme
   // rewards (loot tables)
   loot: {
     treasure: "minecraft:chests/simple_dungeon",
@@ -102,6 +91,166 @@ const DG_PALETTE = {
   event: { floor: "minecraft:prismarine_bricks", wall: "minecraft:dark_prismarine", ceil: "minecraft:prismarine_bricks", light: "minecraft:sea_lantern" },
   boss: { floor: "minecraft:polished_blackstone", wall: "minecraft:polished_blackstone_bricks", ceil: "minecraft:blackstone", light: "minecraft:shroomlight" },
 };
+
+// Themes: every run has one. It decides the mobs, the boss and the blocks of the fighting rooms.
+// combat / elite / minions: { id, hand?, armor?, health? } picked at random. bosses: one is picked by the seed;
+// `health` is the mod's own value and is only raised for a party (bossHealthPerExtraPlayer).
+// palette: blocks of the combat, elite and boss rooms (treasure and event rooms keep DG_PALETTE).
+const DG_THEMES = {
+  graveyard: {
+    name: "묘지",
+    color: "dark_gray",
+    combat: [
+      { id: "born_in_chaos_v1:decaying_zombie" },
+      { id: "born_in_chaos_v1:barrel_zombie" },
+      { id: "born_in_chaos_v1:zombie_lumberjack" },
+      { id: "born_in_chaos_v1:zombie_clown" },
+      { id: "born_in_chaos_v1:zombie_fisherman" },
+      { id: "born_in_chaos_v1:decrepit_skeleton" },
+      { id: "born_in_chaos_v1:baby_skeleton" },
+      { id: "born_in_chaos_v1:skeleton_demoman" },
+      { id: "born_in_chaos_v1:bone_imp" },
+      { id: "born_in_chaos_v1:restless_spirit" },
+      { id: "born_in_chaos_v1:mr_pumpkin" },
+      { id: "born_in_chaos_v1:senor_pumpkin" },
+      { id: "born_in_chaos_v1:phantom_creeper" },
+      { id: "cataclysm:draugr" },
+      { id: "species:ghoul" },
+    ],
+    elite: [
+      { id: "born_in_chaos_v1:zombie_bruiser" },
+      { id: "born_in_chaos_v1:skeleton_thrasher" },
+      { id: "born_in_chaos_v1:pumpkinhead" },
+      { id: "born_in_chaos_v1:pumpkin_spirit" },
+      { id: "born_in_chaos_v1:pumpkin_bruiser" },
+      { id: "born_in_chaos_v1:bonescaller" },
+      { id: "born_in_chaos_v1:fallen_chaos_knight" },
+      { id: "born_in_chaos_v1:spirit_guide" },
+      { id: "born_in_chaos_v1:missioner" },
+      { id: "species:spectre" },
+      { id: "legendary_monsters:haunted_guard" },
+      { id: "legendary_monsters:haunted_knight" },
+    ],
+    bosses: [
+      { id: "cataclysm:maledictus", name: "말레딕투스", health: 420 },
+      { id: "legendary_monsters:beheaded_knight", name: "목 없는 기사", health: 195 },
+      { id: "legendary_monsters:resurrected_knight", name: "되살아난 기사", health: 190 },
+      { id: "legendary_monsters:posessed_paladin", name: "빙의된 성기사", health: 170 },
+      { id: "born_in_chaos_v1:lord_the_headless", name: "머리 없는 영주", health: 300 },
+      { id: "born_in_chaos_v1:krampus", name: "크람푸스", health: 250 },
+    ],
+    minions: [{ id: "born_in_chaos_v1:decaying_zombie" }, { id: "born_in_chaos_v1:decrepit_skeleton" }],
+    palette: {
+      combat: { floor: "minecraft:coarse_dirt", wall: "minecraft:mossy_cobblestone", ceil: "minecraft:dark_oak_planks", light: "minecraft:jack_o_lantern" },
+      elite: { floor: "minecraft:podzol", wall: "minecraft:cracked_stone_bricks", ceil: "minecraft:dark_oak_planks", light: "minecraft:jack_o_lantern" },
+      boss: { floor: "minecraft:soul_soil", wall: "minecraft:polished_blackstone_bricks", ceil: "minecraft:blackstone", light: "minecraft:jack_o_lantern" },
+    },
+  },
+  lava: {
+    name: "용암",
+    color: "gold",
+    combat: [
+      { id: "born_in_chaos_v1:firelight" },
+      { id: "species:wicked" },
+      { id: "aether:fire_minion" },
+      { id: "minecraft:blaze" },
+      { id: "minecraft:magma_cube" },
+      { id: "minecraft:wither_skeleton", hand: "minecraft:stone_sword" },
+      { id: "legendary_monsters:flameborn_warrior" },
+    ],
+    elite: [
+      { id: "born_in_chaos_v1:seared_spirit" },
+      { id: "born_in_chaos_v1:infernal_spirit" },
+      { id: "cataclysm:ignited_berserker" },
+      { id: "cataclysm:ignited_revenant" },
+      { id: "legendary_monsters:flameborn_guard" },
+      { id: "legendary_monsters:flame_drifter" },
+    ],
+    bosses: [
+      { id: "cataclysm:ignis", name: "이그니스", health: 450 },
+      { id: "cataclysm:netherite_monstrosity", name: "네더라이트 몬스트로시티", health: 600 },
+      { id: "legendary_monsters:withered_abomination", name: "위더 괴물", health: 190 },
+      { id: "legendary_monsters:lava_eater", name: "용암 포식자", health: 170 },
+    ],
+    minions: [{ id: "minecraft:blaze" }, { id: "born_in_chaos_v1:firelight" }],
+    palette: {
+      combat: { floor: "minecraft:smooth_basalt", wall: "minecraft:nether_bricks", ceil: "minecraft:blackstone", light: "minecraft:shroomlight" },
+      elite: { floor: "minecraft:polished_blackstone", wall: "minecraft:red_nether_bricks", ceil: "minecraft:blackstone", light: "minecraft:shroomlight" },
+      boss: { floor: "minecraft:polished_blackstone_bricks", wall: "minecraft:red_nether_bricks", ceil: "minecraft:gilded_blackstone", light: "minecraft:ochre_froglight" },
+    },
+  },
+  ice: {
+    name: "얼음",
+    color: "aqua",
+    combat: [
+      { id: "minecraft:stray", hand: "minecraft:bow" },
+      { id: "born_in_chaos_v1:decrepit_skeleton" },
+      { id: "born_in_chaos_v1:baby_skeleton" },
+      { id: "born_in_chaos_v1:restless_spirit" },
+      { id: "cataclysm:draugr" },
+      { id: "cataclysm:royal_draugr" },
+      { id: "aether:whirlwind" },
+    ],
+    elite: [
+      { id: "cataclysm:elite_draugr" },
+      { id: "cataclysm:aptrgangr" },
+      { id: "born_in_chaos_v1:skeleton_thrasher" },
+      { id: "legendary_monsters:haunted_knight" },
+      { id: "minecraft:stray", hand: "minecraft:bow", armor: "iron", health: 40 },
+    ],
+    bosses: [
+      { id: "legendary_monsters:frostbitten_golem", name: "서리 골렘", health: 220 },
+      { id: "mowziesmobs:frostmaw", name: "프로스트모", health: 250 },
+      { id: "legendary_monsters:skeletosaurus", name: "해골 공룡", health: 200 },
+    ],
+    minions: [{ id: "minecraft:stray", hand: "minecraft:bow" }, { id: "cataclysm:draugr" }],
+    palette: {
+      combat: { floor: "minecraft:snow_block", wall: "minecraft:packed_ice", ceil: "minecraft:packed_ice", light: "minecraft:sea_lantern" },
+      elite: { floor: "minecraft:snow_block", wall: "minecraft:blue_ice", ceil: "minecraft:packed_ice", light: "minecraft:sea_lantern" },
+      boss: { floor: "minecraft:polished_diorite", wall: "minecraft:blue_ice", ceil: "minecraft:packed_ice", light: "minecraft:pearlescent_froglight" },
+    },
+  },
+  ruins: {
+    name: "유적",
+    color: "green",
+    combat: [
+      { id: "mobs_of_mythology:kobold" },
+      { id: "mobs_of_mythology:kobold_warrior" },
+      { id: "mobs_of_mythology:chupacabra" },
+      { id: "mobs_of_mythology:sporeling" },
+      { id: "born_in_chaos_v1:maggot" },
+      { id: "born_in_chaos_v1:corpse_fly" },
+      { id: "born_in_chaos_v1:bloody_gadfly" },
+      { id: "born_in_chaos_v1:diamond_termite" },
+      { id: "born_in_chaos_v1:swarmer" },
+      { id: "legendary_monsters:spiky_bug" },
+      { id: "cataclysm:koboleton" },
+      { id: "species:cliff_hanger" },
+      { id: "mowziesmobs:foliaath" },
+    ],
+    elite: [
+      { id: "mobs_of_mythology:basilisk" },
+      { id: "mobs_of_mythology:automaton" },
+      { id: "born_in_chaos_v1:mother_spider" },
+      { id: "legendary_monsters:mossy_golem" },
+      { id: "legendary_monsters:ambusher" },
+      { id: "cataclysm:wadjet" },
+      { id: "cataclysm:kobolediator" },
+    ],
+    bosses: [
+      { id: "legendary_monsters:overgrown_colossus", name: "이끼 거인", health: 170 },
+      { id: "legendary_monsters:ancient_guardian", name: "고대 수호자", health: 170 },
+      { id: "mowziesmobs:ferrous_wroughtnaut", name: "페로스 로트넛", health: 40 },
+    ],
+    minions: [{ id: "mobs_of_mythology:kobold" }, { id: "legendary_monsters:spiky_bug" }],
+    palette: {
+      combat: { floor: "minecraft:moss_block", wall: "minecraft:mossy_stone_bricks", ceil: "minecraft:cracked_stone_bricks", light: "minecraft:verdant_froglight" },
+      elite: { floor: "minecraft:mud_bricks", wall: "minecraft:mossy_stone_bricks", ceil: "minecraft:mossy_cobblestone", light: "minecraft:verdant_froglight" },
+      boss: { floor: "minecraft:mud_bricks", wall: "minecraft:chiseled_stone_bricks", ceil: "minecraft:mossy_cobblestone", light: "minecraft:ochre_froglight" },
+    },
+  },
+};
+const DG_THEME_KEYS = Object.keys(DG_THEMES);
 
 // =====================================================================================================
 // Map generation (pure JavaScript, no Minecraft calls: the same seed always gives the same map)
@@ -157,7 +306,7 @@ const dgLinkColumns = (rng, a, b) => {
 };
 
 /** Builds the map of a run. Node ids are their index in `nodes`. */
-const dgGenerateMap = (seed) => {
+const dgGenerateMap = (seed, forceTheme) => {
   let rng = dgRandom(seed);
   let nodes = [];
   let columns = [];
@@ -193,8 +342,20 @@ const dgGenerateMap = (seed) => {
     });
   }
   nodes.forEach((n) => n.next.sort((x, y) => nodes[x].lane - nodes[y].lane));
-  return { seed: seed, nodes: nodes, columns: columns };
+  // theme and boss come from their own random numbers, so a seed still gives the same rooms as before
+  let themeRng = dgRandom(seed + 7919);
+  for (let i = 0; i < 12; i++) themeRng.next(); // the first numbers of close seeds are close too: skip them
+  let forced = forceTheme || DG.theme;
+  let theme = forced && DG_THEMES[forced] ? forced : DG_THEME_KEYS[themeRng.int(DG_THEME_KEYS.length)];
+  let boss = themeRng.int(DG_THEMES[theme].bosses.length);
+  return { seed: seed, theme: theme, boss: boss, nodes: nodes, columns: columns };
 };
+
+/** The theme of a run (runs saved before themes existed get the graveyard). */
+const dgTheme = (run) => DG_THEMES[run.map.theme] || DG_THEMES.graveyard;
+
+/** Inside height + floor and ceiling of a room. */
+const dgHeight = (node) => (node.type === "boss" ? DG.bossHeight : node.type === "elite" ? DG.eliteHeight : DG.roomHeight);
 
 /** Where a room of a run stands. */
 const dgRoomOrigin = (run, node) => ({
@@ -263,10 +424,10 @@ const dgIsDungeon = (level) => String(level.dimension) === DG.dimension;
 /** Builds one room: hollow box, lights in the ceiling, pillars, closed exit doors with a marker over each. */
 const dgBuildRoom = (level, run, node) => {
   let o = dgRoomOrigin(run, node);
-  let p = DG_PALETTE[node.type];
+  let p = dgTheme(run).palette[node.type] || DG_PALETTE[node.type];
   let x2 = o.x + node.w - 1;
   let z2 = o.z + node.l - 1;
-  let y2 = o.y + DG.roomHeight - 1;
+  let y2 = o.y + dgHeight(node) - 1;
   for (let x = o.x; x <= x2; x++) {
     for (let z = o.z; z <= z2; z++) {
       let edge = x === o.x || x === x2 || z === o.z || z === z2;
@@ -312,7 +473,7 @@ const dgClearRoom = (level, run, node) => {
   let air = dgState("minecraft:air");
   for (let x = o.x; x <= o.x + node.w + DG.doorDepth; x++) {
     for (let z = o.z; z < o.z + node.l; z++) {
-      for (let y = o.y; y < o.y + DG.roomHeight; y++) {
+      for (let y = o.y; y < o.y + dgHeight(node); y++) {
         let pos = new $DgBlockPos(x, y, z);
         if (!level.getBlockState(pos).isAir()) level.setBlock(pos, air, 2);
       }
@@ -325,7 +486,7 @@ const dgRunBox = (run) =>
 
 const dgRoomBox = (run, node) => {
   let o = dgRoomOrigin(run, node);
-  return new $DgAABB(o.x, o.y, o.z, o.x + node.w, o.y + DG.roomHeight, o.z + node.l);
+  return new $DgAABB(o.x, o.y, o.z, o.x + node.w, o.y + dgHeight(node), o.z + node.l);
 };
 
 /** Mobs of a room that are still alive. */
@@ -482,11 +643,12 @@ const dgLeavePartyKey = (key) => {
 // =====================================================================================================
 
 /** A free spot in the back half of a room, away from the entry. */
-const dgSpawnSpot = (level, run, node) => {
+const dgSpawnSpot = (level, run, node, margin) => {
   let o = dgRoomOrigin(run, node);
+  let m = margin || 2; // blocks kept free from the walls (big mobs need more)
   for (let tries = 0; tries < 20; tries++) {
-    let x = o.x + Math.floor(node.w / 2) + Math.floor(Math.random() * (Math.floor(node.w / 2) - 2));
-    let z = o.z + 2 + Math.floor(Math.random() * (node.l - 4));
+    let x = o.x + Math.floor(node.w / 2) + Math.floor(Math.random() * Math.max(1, Math.floor(node.w / 2) - m));
+    let z = o.z + m + Math.floor(Math.random() * Math.max(1, node.l - 2 * m));
     if (level.getBlockState(new $DgBlockPos(x, o.y + 1, z)).isAir() && level.getBlockState(new $DgBlockPos(x, o.y + 2, z)).isAir()) {
       return { x: x + 0.5, y: o.y + 1, z: z + 0.5 };
     }
@@ -496,8 +658,8 @@ const dgSpawnSpot = (level, run, node) => {
 
 const dgItem = (id) => (id ? `{id:"${id}",count:1}` : "{}");
 
-const dgSummon = (server, level, run, node, mob, extra) => {
-  let spot = dgSpawnSpot(level, run, node);
+const dgSummon = (server, level, run, node, mob, extra, spot) => {
+  if (!spot) spot = dgSpawnSpot(level, run, node, node.type === "combat" ? 2 : 4);
   let nbt = [`Tags:["fc6dg","${dgTag(run, node)}"]`, "PersistenceRequired:1b"];
   if (mob.health) {
     let health = Math.round(mob.health);
@@ -529,31 +691,44 @@ const dgChest = (server, run, node, lootTable) => {
   dgCommand(server, `setblock ${x} ${o.y + 1} ${z} ${dgChestBlock()}[facing=west]{LootTable:"${lootTable}"}`);
 };
 
+const dgPickMob = (list) => list[Math.floor(Math.random() * list.length)];
+
+/** The boss of a run, picked by the seed from its theme. */
+const dgBossOf = (run) => {
+  let bosses = dgTheme(run).bosses;
+  return bosses[(run.map.boss || 0) % bosses.length];
+};
+
 /** 1 for one player, more for a party (see mobsPerExtraPlayer). */
 const dgScale = (players, perExtra) => 1 + perExtra * Math.max(0, players - 1);
 
 /** Fills a room when the run arrives. Returns true when the room has nothing to fight. */
 const dgPopulate = (server, level, run, node, players) => {
   let mobScale = dgScale(players, DG.mobsPerExtraPlayer);
+  let theme = dgTheme(run);
   if (node.type === "combat") {
     let lo = DG.combatCount[0];
     let hi = DG.combatCount[1];
     let base = lo + ((hi - lo) * node.column) / Math.max(1, DG.columns - 2);
     let count = Math.round(base * mobScale);
-    for (let i = 0; i < count; i++) dgSummon(server, level, run, node, DG.combatMobs[Math.floor(Math.random() * DG.combatMobs.length)]);
+    for (let i = 0; i < count; i++) dgSummon(server, level, run, node, dgPickMob(theme.combat));
     return false;
   }
   if (node.type === "elite") {
-    let count = Math.round(DG.eliteMobs.length * mobScale);
-    for (let i = 0; i < count; i++) dgSummon(server, level, run, node, DG.eliteMobs[i % DG.eliteMobs.length]);
+    let count = Math.round(DG.eliteCount * mobScale);
+    for (let i = 0; i < count; i++) dgSummon(server, level, run, node, dgPickMob(theme.elite));
     return false;
   }
   if (node.type === "boss") {
-    let b = DG.boss;
-    let boss = { id: b.id, health: b.health * dgScale(players, DG.bossHealthPerExtraPlayer) };
-    dgSummon(server, level, run, node, boss, `CustomName:'"${b.name}"',CustomNameVisible:1b,Glowing:1b`);
-    let minions = Math.round(DG.bossMinions.length * mobScale);
-    for (let i = 0; i < minions; i++) dgSummon(server, level, run, node, DG.bossMinions[i % DG.bossMinions.length]);
+    let b = dgBossOf(run);
+    let healthScale = dgScale(players, DG.bossHealthPerExtraPlayer);
+    // alone: the mod's own health; a party: that health times healthScale
+    let boss = { id: b.id, health: healthScale > 1 && b.health ? b.health * healthScale : 0 };
+    let o = dgRoomOrigin(run, node);
+    let center = { x: o.x + Math.floor(node.w * 0.65) + 0.5, y: o.y + 1, z: o.z + Math.floor(node.l / 2) + 0.5 };
+    dgSummon(server, level, run, node, boss, `CustomName:'"${b.name}"',CustomNameVisible:1b,Glowing:1b`, center);
+    let minions = Math.round(DG.bossMinionCount * mobScale);
+    for (let i = 0; i < minions; i++) dgSummon(server, level, run, node, dgPickMob(theme.minions));
     return false;
   }
   if (node.type === "treasure") {
@@ -646,7 +821,7 @@ const dgShowDisplays = (server, run) => {
         `right_rotation:[0f,0f,0f,1f],translation:[0f,0f,0f],scale:[${scale},${scale},${scale}]}}`
     );
   });
-  let title = dgJsonText(`던전 지도 (시드 ${run.map.seed}) · ${room.column + 1}/${DG.columns}`, "yellow");
+  let title = dgJsonText(`${dgTheme(run).name} 던전 지도 (시드 ${run.map.seed}) · ${room.column + 1}/${DG.columns}`, "yellow");
   dgCommand(
     server,
     `summon minecraft:text_display ${o.x + DG_MAP.wallGap} ${o.y + 5.2} ${o.z + room.l / 2} {text:'${title}',billboard:"center",Tags:[${tags}]}`
@@ -677,7 +852,7 @@ const dgUpdateBar = (server, run) => {
   let type = DG_TYPE[node.type];
   server.runCommandSilent(`bossbar set ${dgBarId(run)} value ${node.column + 1}`);
   server.runCommandSilent(`bossbar set ${dgBarId(run)} color ${type.bar}`);
-  server.runCommandSilent(`bossbar set ${dgBarId(run)} name ${dgJsonText(`던전 ${node.column + 1}/${DG.columns} — ${type.name}`, "white")}`);
+  server.runCommandSilent(`bossbar set ${dgBarId(run)} name ${dgJsonText(`${dgTheme(run).name} 던전 ${node.column + 1}/${DG.columns} — ${type.name}`, "white")}`);
 };
 
 const dgRemoveBar = (server, run) => server.runCommandSilent(`bossbar remove ${dgBarId(run)}`);
@@ -703,7 +878,7 @@ const dgActionBarRun = (server, run, text, color) => {
 const dgShowMap = (player, run) => {
   let nodes = run.map.nodes;
   let current = nodes[run.current];
-  dgSay(player, `── 던전 지도 (시드 ${run.map.seed}) ──`, "yellow");
+  dgSay(player, `── ${dgTheme(run).name} 던전 지도 (시드 ${run.map.seed}) ──`, "yellow");
   for (let row = 0; row < 3; row++) {
     let line = Text.of("");
     let any = false;
@@ -783,7 +958,7 @@ const dgOpenDoors = (server, run) => {
 };
 
 /** Builds a run for a player (and their party) and sends everyone to the first room. */
-const dgStart = (player, seed) => {
+const dgStart = (player, seed, theme) => {
   let server = player.server;
   let data = dgData(server);
   let key = dgKey(player);
@@ -812,7 +987,7 @@ const dgStart = (player, seed) => {
     slot: slot,
     originX: slot * DG.slotSpacing,
     originZ: 0,
-    map: dgGenerateMap(seed),
+    map: dgGenerateMap(seed, theme),
     members: [], // players still in the run (dead or leaving players are removed)
     homes: {}, // uuid -> where they came from
     current: 0,
@@ -832,7 +1007,7 @@ const dgStart = (player, seed) => {
       xRot: dgNumber(dgTry(() => p.xRot), 0),
     };
     data.players[k] = run.id;
-    dgSay(p, `던전을 만드는 중... (시드 ${seed}, ${players.length}명)`, "yellow");
+    dgSay(p, `${dgTheme(run).name} 던전을 만드는 중... (시드 ${seed}, ${players.length}명)`, "yellow");
   });
   data.runs[run.id] = run;
   players.forEach((p) => dgSetPlayerTag(server, p, dgPlayerTag(run), true));
@@ -1042,6 +1217,17 @@ ServerEvents.commandRegistry((e) => {
       .then(
         Commands.literal("seed").then(
           Commands.argument("seed", $DgIntArg.integer(1)).executes((ctx) => dgStart(dgOnlyPlayer(ctx), $DgIntArg.getInteger(ctx, "seed")))
+        )
+      )
+      .then(
+        DG_THEME_KEYS.reduce(
+          (node, key) =>
+            node.then(
+              Commands.literal(key)
+                .executes((ctx) => dgStart(dgOnlyPlayer(ctx), Math.floor(Math.random() * 2147483646) + 1, key))
+                .then(Commands.argument("seed", $DgIntArg.integer(1)).executes((ctx) => dgStart(dgOnlyPlayer(ctx), $DgIntArg.getInteger(ctx, "seed"), key)))
+            ),
+          Commands.literal("theme")
         )
       )
       .then(
