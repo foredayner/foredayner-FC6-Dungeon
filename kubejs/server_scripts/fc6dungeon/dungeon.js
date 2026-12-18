@@ -68,6 +68,9 @@ const DG = {
   // building and taking apart share this much server time per tick (ms; a tick is 50 ms). Everything is done a
   // little every tick, so nobody on the server feels a run start; only the players starting wait for room 1.
   workMsPerTick: 8,
+  // going in and coming out: the runner animation is shown this long before the teleport (ms)
+  enterWaitMs: 5000,
+  exitWaitMs: 5000,
   // a structure template is placed in slices of about this many blocks
   templateSliceBlocks: 1024,
   // an arena's walls: x rows planned per step
@@ -1410,7 +1413,6 @@ const dgBuildWork = (server, until) => {
       }
       run.built[job.node] = true;
       dgSave(server);
-      if (job.node === 0 && !run.entered) dgBeginRun(server, run);
     }
   });
 };
@@ -1490,6 +1492,7 @@ const dgRunnerFrame = (frame, text, pad) => {
   });
   let steve = lift < 1.5 ? 0xe104 + (frame >> 1) % 2 : lift < 4.5 ? 0xe106 : lift < 7 ? 0xe107 : lift < 8.5 ? 0xe108 : 0xe109;
   line += dgRunnerSpace(R.steveX - R.cells * R.cell) + String.fromCharCode(steve) + dgRunnerSpace(R.cells * R.cell - R.steveX - R.cell);
+  line += dgRunnerSpace(R.cell); // room for the last cell, which sticks out while the track moves
   let font = $DgStyle.EMPTY.withFont($DgRL.parse(R.font));
   let pictures = $DgComponent.literal(line);
   pictures.setStyle(font);
@@ -1498,22 +1501,73 @@ const dgRunnerFrame = (frame, text, pad) => {
   return $DgComponent.empty().append(pictures).append(dgText(`  ${text}`, "yellow")).append(after);
 };
 
-/** Players waiting for the first room see the runner game and how far the room is. */
-const dgShowBuildProgress = (server) => {
-  let runs = dgData(server).runs;
-  Object.keys(runs).forEach((id) => {
-    let run = runs[id];
-    if (!run || run.entered !== false) return;
-    if (run.waitTick === undefined) run.waitTick = dgTicks;
-    let percent = dgFirstRoomProgress(run);
-    // digits are 6 pixels wide: the same width for 5% and 100%, so the picture does not move
-    let pad = (3 - String(percent).length) * 6;
-    let text = dgRunnerFrame(Math.floor((dgTicks - run.waitTick) / 2), `던전 준비 중... ${percent}%`, pad);
-    run.members.forEach((key) => {
-      let p = dgPlayer(server, key);
-      if (p) p.setStatusMessage(text);
-    });
+/** The runner line for a wait that started at since (ms) and shows percent. */
+const dgRunnerLine = (since, label, percent) => {
+  // digits are 6 pixels wide: the same width for 5% and 100%, so the picture does not move
+  let pad = (3 - String(percent).length) * 6;
+  return dgRunnerFrame(Math.floor(Math.max(0, Date.now() - since) / 100), `${label}... ${percent}%`, pad);
+};
+
+const dgTimePercent = (since, ms) => Math.max(0, Math.min(100, Math.floor(((Date.now() - since) * 100) / Math.max(1, ms))));
+
+/**
+ * Going in: the players wait at least DG.enterWaitMs watching the runner game, and until the first room is
+ * up. Coming out (cleared, or /dungeon leave): DG.exitWaitMs of the runner game, then home.
+ */
+const dgWaitWork = (server) => {
+  let data = dgData(server);
+  Object.keys(data.runs).forEach((id) => {
+    let run = data.runs[id];
+    if (!run) return;
+    if (run.entered === false) {
+      if (!run.waitSince) run.waitSince = Date.now();
+      let percent = Math.min(dgFirstRoomProgress(run), dgTimePercent(run.waitSince, DG.enterWaitMs));
+      if (percent >= 100 && dgBuilt(run, 0)) {
+        dgBeginRun(server, run);
+        return;
+      }
+      let line = dgRunnerLine(run.waitSince, "던전 준비 중", percent);
+      run.members.forEach((key) => {
+        let p = dgPlayer(server, key);
+        if (p) p.setStatusMessage(line);
+      });
+    } else if (run.exitSince) {
+      let percent = dgTimePercent(run.exitSince, DG.exitWaitMs);
+      if (percent >= 100) {
+        dgEndRun(server, run, "cleared");
+        return;
+      }
+      let line = dgRunnerLine(run.exitSince, "귀환 준비 중", percent);
+      dgActivePlayers(server, run).forEach((p) => p.setStatusMessage(line));
+    }
   });
+  Object.keys(dgLeaving).forEach((key) => {
+    let since = dgLeaving[key];
+    let p = dgPlayer(server, key);
+    let run = p ? dgRunOf(p) : null;
+    if (!p || !run || !p.isAlive()) {
+      delete dgLeaving[key];
+      return;
+    }
+    let percent = dgTimePercent(since, DG.exitWaitMs);
+    if (percent >= 100) {
+      delete dgLeaving[key];
+      dgDropPlayer(p, "leave");
+      return;
+    }
+    p.setStatusMessage(dgRunnerLine(since, "귀환 준비 중", percent));
+  });
+};
+
+/** /dungeon leave inside the dungeon: out after DG.exitWaitMs (kept safe meanwhile). uuid -> start (ms) */
+const dgLeaving = {};
+const dgStartLeaving = (player) => {
+  let key = dgKey(player);
+  if (dgLeaving[key]) return;
+  dgLeaving[key] = Date.now();
+  let seconds = Math.ceil(DG.exitWaitMs / 1000) + 1;
+  player.server.runCommandSilent(`effect give ${player.username} minecraft:resistance ${seconds} 4 true`);
+  dgSay(player, `${Math.round(DG.exitWaitMs / 1000)}초 뒤에 던전에서 나갑니다.`, "gray");
 };
 
 /** The block box a room takes (walls, door alcoves; the whole structure for an arena), inclusive. */
@@ -2300,7 +2354,7 @@ const dgDropPlayer = (player, reason) => {
 
 /** Every 5 ticks for every run: cleared room? everyone in a door? countdown. */
 const dgUpdateRun = (server, run) => {
-  if (run.entered === false) return; // still building the first room
+  if (run.entered === false || run.exitSince) return; // still building the first room, or on the way home
   let players = dgActivePlayers(server, run);
   if (players.length === 0) return; // everyone offline: the run waits
   let level = server.getLevel(DG.dimension);
@@ -2353,8 +2407,10 @@ const dgUpdateRun = (server, run) => {
   let ties = [];
   for (let i = 0; i < doors.length; i++) if (votes[i] === best) ties.push(i);
   let door = doors[ties[Math.floor(Math.random() * ties.length)]];
-  if (door.target === -1) dgEndRun(server, run, "cleared");
-  else dgEnterRoom(server, run, door.target, players);
+  if (door.target === -1) {
+    run.exitSince = Date.now(); // home after the runner game (dgWaitWork)
+    dgSave(server);
+  } else dgEnterRoom(server, run, door.target, players);
 };
 
 
@@ -2459,7 +2515,10 @@ ServerEvents.commandRegistry((e) => {
             dgSay(player, "던전 안에서만 쓸 수 있습니다.", "red");
             return 0;
           }
-          if (dgDropPlayer(player, "leave")) return 1;
+          if (dgRunOf(player)) {
+            dgStartLeaving(player);
+            return 1;
+          }
           // in the dungeon without a run (stuck): out to the world spawn
           dgToWorldSpawn(player.server, player);
           dgSay(player, "던전에서 탈출했습니다.", "gray");
@@ -2607,7 +2666,7 @@ ServerEvents.tick((e) => {
     // runs saved before background building still build their arena step by step
     if (all[id] && !all[id].built) dgStep("경기장 짓기", () => dgArenaWork(level, all[id]));
   });
-  if (dgTicks % 2 === 0) dgStep("준비 표시", () => dgShowBuildProgress(server));
+  if (dgTicks % 2 === 0) dgStep("입장·퇴장 대기", () => dgWaitWork(server));
   if (dgTicks % 5 !== 0) return;
   let runs = dgData(server).runs;
   Object.keys(runs).forEach((id) => {
