@@ -1295,6 +1295,19 @@ const dgBuildJobs = {}; // run id -> the room being set: { node, ops, areas, i }
 const dgPlanNode = (level, run, node) => {
   dgRec = { ops: [], map: {}, areas: [] };
   try {
+    // whatever is left in the room's box (an older run's room or arena that was never taken apart) goes
+    // first, a few columns per op, so the new room never stands in someone else's structure
+    let box = dgClearBounds(run, node);
+    dgLoadArea(level, box.x0, box.z0, box.x1, box.z1);
+    for (let x = box.x0; x <= box.x1; x++) {
+      for (let z = box.z0; z <= box.z1; z += 8) {
+        let cx = x;
+        let cz = z;
+        dgRec.ops.push(() => {
+          for (let zz = cz; zz <= Math.min(box.z1, cz + 7); zz++) dgClearColumn(level, box, cx, zz);
+        });
+      }
+    }
     dgBuildRoom(level, run, node);
     if (dgArenaNode(run) === node) run.arenaStep = 0; // its arena or lair follows, a step per job (dgPlanArenaStep)
     return { node: node.id, ops: dgRec.ops, areas: dgRec.areas, i: 0 };
