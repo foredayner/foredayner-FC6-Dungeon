@@ -32,14 +32,15 @@ const DG = {
   slotSpacing: 1000, // distance between two runs in the dungeon dimension
   roomSpacing: 64, // distance between two rooms of a run
   floorY: 64,
-  roomHeight: 7, // inside height + floor and ceiling (combat, treasure and event rooms)
-  eliteHeight: 9, // elite rooms: big mobs up to 4.4 blocks tall
+  roomHeight: 10, // inside height + floor and ceiling (combat, treasure and event rooms)
+  eliteHeight: 13, // elite rooms: big mobs up to 4.4 blocks tall
   bossHeight: 13, // boss rooms: bosses up to 6 blocks tall (Endersent)
-  roomSizes: [15, 17, 19, 21], // odd sizes, chosen by the seed
+  roomSizes: [23, 25, 29, 31], // odd sizes, chosen by the seed (combat, treasure and event rooms)
+  eliteSizes: [31, 35, 39, 43], // elite rooms
   bossSize: 31, // Frostmaw is 4 blocks wide
   // mobs: the lists are per theme (DG_THEMES below)
-  combatCount: [3, 5], // mobs in the first and in the last combat room before the boss
-  eliteCount: 2, // mobs in an elite room (one player)
+  combatCount: [5, 8], // mobs in the first and in the last combat room before the boss
+  eliteCount: 3, // mobs in an elite room (one player)
   bossMinionCount: 2, // minions next to the boss (one player)
   theme: null, // null: the seed picks the theme; or a key of DG_THEMES to always use that theme
   // rewards (loot tables)
@@ -145,6 +146,7 @@ const DG_THEMES = {
       { id: "born_in_chaos_v1:krampus", name: "크람푸스", health: 250 },
     ],
     minions: [{ id: "born_in_chaos_v1:decaying_zombie" }, { id: "born_in_chaos_v1:decrepit_skeleton" }],
+    floors: { alt: "minecraft:soul_soil", hazard: "minecraft:soul_sand" }, // soul sand slows
     palette: {
       combat: { floor: "minecraft:coarse_dirt", wall: "minecraft:mossy_cobblestone", ceil: "minecraft:dark_oak_planks", light: "minecraft:jack_o_lantern" },
       elite: { floor: "minecraft:podzol", wall: "minecraft:cracked_stone_bricks", ceil: "minecraft:dark_oak_planks", light: "minecraft:jack_o_lantern" },
@@ -178,6 +180,7 @@ const DG_THEMES = {
       { id: "legendary_monsters:lava_eater", name: "용암 포식자", health: 170, arena: "lava_eater_spawn" },
     ],
     minions: [{ id: "minecraft:blaze" }, { id: "born_in_chaos_v1:firelight" }],
+    floors: { alt: "minecraft:blackstone", hazard: "minecraft:magma_block" }, // magma burns
     palette: {
       combat: { floor: "minecraft:smooth_basalt", wall: "minecraft:nether_bricks", ceil: "minecraft:blackstone", light: "minecraft:shroomlight" },
       elite: { floor: "minecraft:polished_blackstone", wall: "minecraft:red_nether_bricks", ceil: "minecraft:blackstone", light: "minecraft:shroomlight" },
@@ -209,6 +212,7 @@ const DG_THEMES = {
       { id: "legendary_monsters:skeletosaurus", name: "해골 공룡", health: 200, arena: "skeletosaurus_nest" },
     ],
     minions: [{ id: "minecraft:stray", hand: "minecraft:bow" }, { id: "cataclysm:draugr" }],
+    floors: { alt: "minecraft:packed_ice", hazard: "minecraft:blue_ice" }, // slippery
     palette: {
       combat: { floor: "minecraft:snow_block", wall: "minecraft:packed_ice", ceil: "minecraft:packed_ice", light: "minecraft:sea_lantern" },
       elite: { floor: "minecraft:snow_block", wall: "minecraft:blue_ice", ceil: "minecraft:packed_ice", light: "minecraft:sea_lantern" },
@@ -248,6 +252,7 @@ const DG_THEMES = {
       { id: "mowziesmobs:ferrous_wroughtnaut", name: "페로스 로트넛", health: 40, arena: "wroughtnaut_chamber" },
     ],
     minions: [{ id: "mobs_of_mythology:kobold" }, { id: "legendary_monsters:spiky_bug" }],
+    floors: { alt: "minecraft:moss_block", hazard: "minecraft:moss_block", hazardAbove: "minecraft:cobweb" }, // cobwebs slow
     palette: {
       combat: { floor: "minecraft:moss_block", wall: "minecraft:mossy_stone_bricks", ceil: "minecraft:cracked_stone_bricks", light: "minecraft:verdant_froglight" },
       elite: { floor: "minecraft:mud_bricks", wall: "minecraft:mossy_stone_bricks", ceil: "minecraft:mossy_cobblestone", light: "minecraft:verdant_froglight" },
@@ -284,6 +289,14 @@ const DG_THEMES = {
     minions: [{ id: "cookingboss:potato_bug" }],
     heights: { boss: 20 },
     counters: true,
+    // kitchen presets: no balcony (the counters run along the walls), kitchen structures added
+    presets: {
+      shapes: ["rect", "rect", "long", "octagon", "cross", "ell", "ring"],
+      pillars: ["none", "four", "colonnade", "big", "scattered"],
+      structures: ["none", "island", "line", "ovens", "dais", "cover", "trenches", "pit"],
+      floors: ["plain", "checker", "border", "pattern", "hazard"],
+    },
+    floors: { alt: "minecraft:light_blue_concrete", hazard: "minecraft:water" }, // hazard: spilt water
     palette: {
       combat: { floor: "minecraft:white_concrete", floor2: "minecraft:light_gray_concrete", wall: "minecraft:quartz_bricks", ceil: "minecraft:smooth_quartz", light: "minecraft:sea_lantern" },
       elite: { floor: "minecraft:white_concrete", floor2: "minecraft:gray_concrete", wall: "minecraft:smooth_quartz", ceil: "minecraft:white_concrete", light: "minecraft:sea_lantern" },
@@ -513,8 +526,9 @@ const dgGenerateMap = (seed, forceTheme) => {
     let ids = [];
     for (let r = 0; r < count; r++) {
       let type = c === 0 ? "combat" : last ? "boss" : dgPickType(rng, c);
-      let size = type === "boss" ? DG.bossSize : rng.pick(DG.roomSizes);
-      let width = type === "boss" ? DG.bossSize : rng.pick(DG.roomSizes);
+      let sizes = type === "elite" ? DG.eliteSizes : DG.roomSizes;
+      let size = type === "boss" ? DG.bossSize : rng.pick(sizes);
+      let width = type === "boss" ? DG.bossSize : rng.pick(sizes);
       nodes.push({
         id: nodes.length,
         column: c,
@@ -523,7 +537,8 @@ const dgGenerateMap = (seed, forceTheme) => {
         type: type,
         w: width, // along x (entry west, doors east)
         l: size, // along z
-        pillars: (type === "combat" || type === "elite") && rng.next() < 0.5,
+        // terrain preset of a combat or elite room (see DG_LAYOUTS; the theme decides which ones it uses)
+        layout: type === "combat" || type === "elite" ? Math.floor(rng.next() * 1000) : null,
         event: type === "event" ? rng.pick(["altar", "spring"]) : null,
         next: [],
       });
@@ -653,21 +668,361 @@ const dgBuildRoom = (level, run, node) => {
       if (edge) for (let y = o.y + 1; y < y2; y++) dgSet(level, x, y, z, p.wall);
     }
   }
-  if (node.pillars) {
-    [
-      [Math.floor(node.w / 4), Math.floor(node.l / 4)],
-      [node.w - 1 - Math.floor(node.w / 4), Math.floor(node.l / 4)],
-      [Math.floor(node.w / 4), node.l - 1 - Math.floor(node.l / 4)],
-      [node.w - 1 - Math.floor(node.w / 4), node.l - 1 - Math.floor(node.l / 4)],
-    ].forEach((pos) => {
-      for (let y = o.y + 1; y < y2; y++) dgSet(level, o.x + pos[0], y, o.z + pos[1], p.wall);
-    });
-  }
+  dgBuildPreset(level, run, node, o, p, y2);
   if (dgTheme(run).counters) dgBuildCounters(level, run, node, o); // the boss's kitchen (15x15) stays clear of them
   dgBuildDoors(level, run, node);
   // where you arrive: a marker of the room's own type in the west wall
   dgSet(level, o.x, o.y + 4, o.z + Math.floor(node.l / 2), DG_TYPE[node.type].marker);
 };
+
+// =====================================================================================================
+// Room presets: combat, elite, treasure and event rooms of the same size still look and play differently.
+// Every room gets one shape, one pillar layout, one structure and one floor, picked by the seed (the same
+// seed builds the same rooms). The entry (3 blocks in from the west wall), the doors' approach (4 blocks in
+// front of the east wall) and the kitchen counters along the walls always stay clear. Treasure and event
+// rooms skip everything that fills the middle (their chest or altar stands there).
+// =====================================================================================================
+
+// shapes: cells that become solid wall, full height
+const DG_SHAPES = {
+  rect: { name: "사각형", solid: (x, z, w, l) => false },
+  long: {
+    name: "긴 방",
+    // north and south bands closed in the middle of the room: a long hall about twice as long as wide
+    solid: (x, z, w, l) => x >= 4 && x <= w - 6 && (z < Math.floor(l / 4) || z > l - 1 - Math.floor(l / 4)),
+  },
+  octagon: {
+    name: "팔각형",
+    solid: (x, z, w, l) => {
+      let c = Math.floor(Math.min(w, l) / 4);
+      let dx = Math.min(x, w - 1 - x);
+      let dz = Math.min(z, l - 1 - z);
+      return dx + dz < c;
+    },
+  },
+  cross: {
+    name: "십자형",
+    solid: (x, z, w, l) => {
+      let a = Math.floor(w / 4);
+      let b = Math.floor(l / 4);
+      return (x < a || x > w - 1 - a) && (z < b || z > l - 1 - b) && x >= 0;
+    },
+  },
+  ell: {
+    name: "L자형",
+    // one western corner closed (the entry is in the middle of the west wall, the doors are east)
+    solid: (x, z, w, l, flip) => x < Math.floor(w * 0.4) && (flip ? z > l - 1 - Math.floor(l * 0.4) : z < Math.floor(l * 0.4)),
+  },
+  ring: {
+    name: "고리형",
+    center: true,
+    solid: (x, z, w, l) => Math.abs(x - (w - 1) / 2) <= w / 6 && Math.abs(z - (l - 1) / 2) <= l / 6,
+  },
+};
+
+// pillars: [x, z] positions of full-height pillars
+const DG_PILLARS = {
+  none: { name: "기둥 없음", at: (w, l, r) => [] },
+  four: {
+    name: "기둥 4개",
+    at: (w, l, r) => {
+      let out = [];
+      [[Math.floor(w / 4), Math.floor(l / 4)], [w - 2 - Math.floor(w / 4), Math.floor(l / 4)], [Math.floor(w / 4), l - 2 - Math.floor(l / 4)], [w - 2 - Math.floor(w / 4), l - 2 - Math.floor(l / 4)]].forEach((c) =>
+        out.push([c[0], c[1]], [c[0] + 1, c[1]], [c[0], c[1] + 1], [c[0] + 1, c[1] + 1])
+      );
+      return out;
+    },
+  },
+  colonnade: {
+    name: "열주",
+    at: (w, l, r) => {
+      let out = [];
+      for (let x = 6; x <= w - 7; x += 4) out.push([x, Math.round(l / 3)], [x, l - 1 - Math.round(l / 3)]);
+      return out;
+    },
+  },
+  big: {
+    name: "가운데 큰 기둥",
+    center: true,
+    at: (w, l, r) => {
+      let out = [];
+      let cx = Math.floor(w / 2);
+      let cz = Math.floor(l / 2);
+      for (let x = cx - 1; x <= cx + 1; x++) for (let z = cz - 1; z <= cz + 1; z++) out.push([x, z]);
+      return out;
+    },
+  },
+  scattered: {
+    name: "흩어진 기둥",
+    at: (w, l, r) => {
+      let out = [];
+      let n = Math.max(4, Math.floor((w * l) / 90));
+      for (let i = 0; i < n; i++) out.push([5 + r.int(w - 10), 4 + r.int(l - 8)]);
+      return out;
+    },
+  },
+};
+
+// structures: [x, z, height, kind] columns (kind: wall, low, raise, counter, oven, pit) or special builders
+const DG_STRUCTURES = {
+  none: { name: "구조 없음", cells: (w, l) => [] },
+  dais: {
+    name: "가운데 단",
+    center: true,
+    cells: (w, l) => dgRect(Math.floor(w / 2) - Math.floor(w / 6), Math.floor(l / 2) - Math.floor(l / 6), Math.floor(w / 2) + Math.floor(w / 6), Math.floor(l / 2) + Math.floor(l / 6), 1, "raise"),
+  },
+  terrace: {
+    name: "테라스",
+    cells: (w, l) => dgRect(4, 3, w - 6, 4, 1, "raise").concat(dgRect(4, l - 5, w - 6, l - 4, 1, "raise")),
+  },
+  cover: {
+    name: "엄폐벽",
+    cells: (w, l) => {
+      let cx = Math.floor(w / 2);
+      let cz = Math.floor(l / 2);
+      let a = Math.floor(w / 5);
+      let b = Math.floor(l / 4);
+      return dgRect(cx - a - 2, cz - b, cx - a + 2, cz - b, 2, "low")
+        .concat(dgRect(cx + a - 2, cz + b, cx + a + 2, cz + b, 2, "low"))
+        .concat(dgRect(cx - a, cz + b - 1, cx - a, cz + b + 1, 2, "low"))
+        .concat(dgRect(cx + a, cz - b - 1, cx + a, cz - b + 1, 2, "low"));
+    },
+  },
+  trenches: {
+    name: "참호",
+    cells: (w, l) => {
+      let out = [];
+      let cz = Math.floor(l / 2);
+      [Math.floor(w / 3), w - 1 - Math.floor(w / 3)].forEach((x, i) => {
+        let gap = i === 0 ? cz - Math.floor(l / 4) : cz + Math.floor(l / 4);
+        for (let z = 3; z <= l - 4; z++) if (Math.abs(z - gap) > 1) out.push([x, z, 1, "low"]);
+      });
+      return out;
+    },
+  },
+  balcony: {
+    name: "2층 발코니",
+    noCounters: true,
+    cells: (w, l) => {
+      let out = [];
+      [[1, 2], [l - 3, l - 2]].forEach((zz) => {
+        for (let z = zz[0]; z <= zz[1]; z++) {
+          out.push([4, z, 1, "raise"], [5, z, 2, "raise"]);
+          for (let x = 6; x <= w - 6; x++) out.push([x, z, 3, "deck"]);
+        }
+      });
+      return out;
+    },
+  },
+  pit: {
+    name: "구덩이",
+    center: true,
+    cells: (w, l) => dgRect(Math.floor(w / 2) - Math.floor(w / 5), Math.floor(l / 2) - Math.floor(l / 5), Math.floor(w / 2) + Math.floor(w / 5), Math.floor(l / 2) + Math.floor(l / 5), 2, "pit"),
+  },
+  hill: {
+    name: "계단식 언덕",
+    center: true,
+    cells: (w, l) => {
+      let cx = Math.floor(w / 2);
+      let cz = Math.floor(l / 2);
+      let a = Math.floor(w / 4);
+      let b = Math.floor(l / 4);
+      let out = [];
+      for (let x = cx - a; x <= cx + a; x++) {
+        for (let z = cz - b; z <= cz + b; z++) {
+          let ring = Math.max(Math.abs(x - cx) / Math.max(1, a), Math.abs(z - cz) / Math.max(1, b));
+          out.push([x, z, ring > 0.66 ? 1 : ring > 0.33 ? 2 : 3, "raise"]);
+        }
+      }
+      return out;
+    },
+  },
+  // kitchen only
+  island: {
+    name: "아일랜드 조리대",
+    center: true,
+    cells: (w, l) => dgRect(Math.floor(w / 3), Math.floor(l / 2), w - 1 - Math.floor(w / 3), Math.floor(l / 2) + 1, 1, "counter"),
+  },
+  line: {
+    name: "주방 라인",
+    cells: (w, l) => dgRect(7, Math.round(l / 3), w - 8, Math.round(l / 3), 1, "counter").concat(dgRect(7, l - 1 - Math.round(l / 3), w - 8, l - 1 - Math.round(l / 3), 1, "counter")),
+  },
+  ovens: {
+    name: "오븐 줄",
+    cells: (w, l) => {
+      let out = [];
+      for (let x = 6; x <= w - 7; x += 3) out.push([x, Math.floor(l / 2) - 3, 2, "oven"], [x, Math.floor(l / 2) + 3, 2, "oven"]);
+      return out;
+    },
+  },
+};
+
+// floors: how the floor blocks are laid out (alt and hazard blocks come from the theme's floors)
+const DG_FLOORS = {
+  plain: { name: "기본 바닥" },
+  checker: { name: "체크무늬" },
+  border: { name: "테두리 띠" },
+  pattern: { name: "가운데 무늬" },
+  hazard: { name: "위험 바닥" },
+};
+
+const DG_PRESET_LISTS = {
+  shapes: ["rect", "rect", "long", "octagon", "cross", "ell", "ring"],
+  pillars: ["none", "four", "colonnade", "big", "scattered"],
+  structures: ["none", "dais", "terrace", "cover", "trenches", "balcony", "pit", "hill"],
+  floors: ["plain", "checker", "border", "pattern", "hazard"],
+};
+
+const dgRect = (x0, z0, x1, z1, h, kind) => {
+  let out = [];
+  for (let x = Math.min(x0, x1); x <= Math.max(x0, x1); x++) for (let z = Math.min(z0, z1); z <= Math.max(z0, z1); z++) out.push([x, z, h, kind]);
+  return out;
+};
+
+/**
+ * The preset of a room: { shape, flip, pillars, structure, floor } (keys), picked by the run's seed. Old saved
+ * runs (no node.layout) keep their plain room. Treasure and event rooms never get anything in the middle.
+ */
+const dgPresetOf = (run, node) => {
+  if (node.type === "boss") return null;
+  let layout = node.layout;
+  // treasure and event rooms draw no number from the map's random numbers (that would change every seed's map)
+  if ((layout === undefined || layout === null) && (node.type === "treasure" || node.type === "event")) layout = 500 + node.id * 7919;
+  if (layout === undefined || layout === null) {
+    if (node.type !== "combat" && node.type !== "elite") return null;
+    return { shape: "rect", pillars: node.pillars ? "four" : "none", structure: "none", floor: "plain", flip: false, seed: 1 };
+  }
+  let theme = dgTheme(run);
+  let lists = theme.presets || DG_PRESET_LISTS;
+  let r = dgRandom(Math.abs(run.map.seed * 7 + node.id * 1013 + layout * 31) + 1);
+  for (let i = 0; i < 12; i++) r.next(); // close seeds give close first numbers: skip them
+  let middle = node.type === "combat" || node.type === "elite";
+  let pick = (list, table, ok) => {
+    let options = list.filter((k) => table[k] && ok(table[k]));
+    return options.length > 0 ? options[r.int(options.length)] : list[0];
+  };
+  let shape = pick(lists.shapes, DG_SHAPES, (v) => middle || !v.center);
+  let ringed = !!DG_SHAPES[shape].center;
+  let pillars = pick(lists.pillars, DG_PILLARS, (v) => (middle && !ringed) || !v.center);
+  let bigPillar = !!DG_PILLARS[pillars].center;
+  let structure = pick(lists.structures, DG_STRUCTURES, (v) => (middle && !ringed && !bigPillar) || !v.center);
+  let floor = pick(lists.floors, DG_FLOORS, () => true);
+  return { shape: shape, flip: r.next() < 0.5, pillars: pillars, structure: structure, floor: floor, seed: Math.floor(r.next() * 100000) + 1 };
+};
+
+/** Cells that must stay open: the entry (west, middle) and the approach to each door (east). */
+const dgReservedFn = (run, node, o) => {
+  let doorZ = dgDoors(run, node).map((d) => d.z - o.z);
+  let mid = Math.floor(node.l / 2);
+  return (x, z) => (x <= 3 && Math.abs(z - mid) <= 2) || (x >= node.w - 5 && doorZ.some((dz) => z >= dz - 1 && z <= dz + 2));
+};
+
+/** Builds a room's preset (after the plain box, before the counters and doors). */
+const dgBuildPreset = (level, run, node, o, p, y2) => {
+  let preset = dgPresetOf(run, node);
+  if (!preset) return;
+  let theme = dgTheme(run);
+  let floors = theme.floors || DG_FLOOR_BLOCKS;
+  let w = node.w;
+  let l = node.l;
+  let r = dgRandom(preset.seed);
+  let reserved = dgReservedFn(run, node, o);
+  let middle = node.type === "combat" || node.type === "elite";
+  let solid = {};
+  // 1. shape: closed cells are wall from floor to ceiling
+  let shape = DG_SHAPES[preset.shape];
+  for (let x = 1; x < w - 1; x++) {
+    for (let z = 1; z < l - 1; z++) {
+      if (!shape.solid(x, z, w, l, preset.flip) || reserved(x, z)) continue;
+      solid[x + "," + z] = true;
+      for (let y = o.y + 1; y < y2; y++) dgSet(level, o.x + x, y, o.z + z, p.wall);
+    }
+  }
+  let free = (x, z) => x >= 1 && z >= 1 && x < w - 1 && z < l - 1 && !solid[x + "," + z] && !reserved(x, z);
+  // 2. floor: patterns in the theme's second floor block, hazard patches
+  let cx = (w - 1) / 2;
+  let cz = (l - 1) / 2;
+  for (let x = 1; x < w - 1; x++) {
+    for (let z = 1; z < l - 1; z++) {
+      if (solid[x + "," + z]) continue;
+      let alt = false;
+      if (preset.floor === "checker") alt = ((x >> 1) + (z >> 1)) % 2 === 1;
+      else if (preset.floor === "border") alt = x <= 2 || z <= 2 || x >= w - 3 || z >= l - 3;
+      else if (preset.floor === "pattern") {
+        let d = Math.sqrt((x - cx) * (x - cx) + (z - cz) * (z - cz));
+        let rad = Math.min(w, l) / 4;
+        alt = Math.abs(d - rad) < 0.8 || (d < rad && (Math.abs(x - cx) < 1 || Math.abs(z - cz) < 1));
+      }
+      if (alt) dgSet(level, o.x + x, o.y, o.z + z, floors.alt);
+    }
+  }
+  if (preset.floor === "hazard") {
+    let patches = Math.max(3, Math.floor((w * l) / 120));
+    for (let i = 0; i < patches; i++) {
+      let px = 5 + r.int(Math.max(1, w - 11));
+      let pz = 4 + r.int(Math.max(1, l - 9));
+      for (let x = px; x <= px + 1; x++) for (let z = pz; z <= pz + 1; z++) if (free(x, z)) dgHazard(level, o.x + x, o.y, o.z + z, floors);
+    }
+  }
+  // 3. pillars
+  DG_PILLARS[preset.pillars].at(w, l, r).forEach((c) => {
+    if (!free(c[0], c[1])) return;
+    // the chest or altar in the middle of a treasure or event room needs air above it
+    if (!middle && Math.abs(c[0] - Math.floor(w / 2)) <= 2 && Math.abs(c[1] - Math.floor(l / 2)) <= 2) return;
+    for (let y = o.y + 1; y < y2; y++) dgSet(level, o.x + c[0], y, o.z + c[1], p.wall);
+  });
+  // 4. structure
+  let i = 0;
+  DG_STRUCTURES[preset.structure].cells(w, l).forEach((c) => {
+    let x = c[0];
+    let z = c[1];
+    let deck = c[3] === "deck" || c[3] === "raise";
+    // the balcony runs along the walls: only the shape may stop it, not the reserved strips
+    if (c[3] === "deck" ? solid[x + "," + z] : !free(x, z)) return;
+    let wx = o.x + x;
+    let wz = o.z + z;
+    if (c[3] === "pit") {
+      dgSet(level, wx, o.y, wz, "minecraft:air");
+      dgSet(level, wx, o.y - 1, wz, "minecraft:air");
+      dgSet(level, wx, o.y - 2, wz, p.floor);
+      // the pit's sides: anything next to it that is not pit gets a wall under the floor
+      [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach((d) => {
+        dgSetIfAir(level, wx + d[0], o.y - 1, wz + d[1], p.wall);
+        dgSetIfAir(level, wx + d[0], o.y - 2, wz + d[1], p.wall);
+      });
+      return;
+    }
+    if (c[3] === "deck") {
+      dgSet(level, wx, o.y + c[2], wz, p.floor);
+      return;
+    }
+    for (let y = o.y + 1; y <= o.y + c[2]; y++) {
+      let id = p.wall;
+      if (c[3] === "raise") id = p.floor;
+      else if (c[3] === "counter") id = i % 6 === 2 ? "minecraft:smoker" : "minecraft:smooth_quartz";
+      else if (c[3] === "oven") id = y === o.y + 1 ? "minecraft:blast_furnace" : "minecraft:smoker";
+      dgSet(level, wx, y, wz, id);
+    }
+    i++;
+  });
+};
+
+const dgSetIfAir = (level, x, y, z, id) => {
+  if (level.getBlockState(new $DgBlockPos(x, y, z)).isAir()) dgSet(level, x, y, z, id);
+};
+
+/** A hazard floor block: magma, ice or soul sand in the floor, cobwebs or a water puddle (kept from running out). */
+const dgHazard = (level, x, y, z, floors) => {
+  if (floors.hazardAbove) {
+    dgSet(level, x, y + 1, z, floors.hazardAbove);
+    return;
+  }
+  if (floors.hazard === "minecraft:water") dgSet(level, x, y - 1, z, "minecraft:white_concrete");
+  dgSet(level, x, y, z, floors.hazard);
+};
+
+// default second floor block and hazard (themes set their own)
+const DG_FLOOR_BLOCKS = { alt: "minecraft:polished_andesite", hazard: "minecraft:magma_block" };
 
 /** Kitchen counters along the north and south walls: white worktops with an oven, a sink and a cupboard here and there. */
 const dgBuildCounters = (level, run, node, o) => {
@@ -675,6 +1030,14 @@ const dgBuildCounters = (level, run, node, o) => {
   [1, node.l - 2].forEach((dz) => {
     for (let dx = 3; dx <= node.w - 4; dx++) {
       let id = pattern[(dx - 3) % pattern.length];
+      if (!level.getBlockState(new $DgBlockPos(o.x + dx, o.y + 1, o.z + dz)).isAir()) continue; // a preset's wall
+      if ((dx - 3) % 9 === 8) {
+        // a fridge: two blocks of steel with a cupboard over it
+        dgSet(level, o.x + dx, o.y + 1, o.z + dz, "minecraft:iron_block");
+        dgSet(level, o.x + dx, o.y + 2, o.z + dz, "minecraft:iron_block");
+        dgSet(level, o.x + dx, o.y + 3, o.z + dz, "minecraft:white_concrete");
+        continue;
+      }
       if (id === "minecraft:water_cauldron") {
         level.setBlock(new $DgBlockPos(o.x + dx, o.y + 1, o.z + dz), dgState(id).setValue($DgCauldronLevel, $DgInteger.valueOf(3)), 2);
       } else dgSet(level, o.x + dx, o.y + 1, o.z + dz, id);
@@ -852,7 +1215,7 @@ const dgClearBounds = (run, node) => {
     return { x0: b.x - 1, x1: b.x + arena.size[0] + DG.doorDepth + 2, y0: b.y - 1, y1: b.y + arena.size[1], z0: b.z - 1, z1: b.z + arena.size[2] };
   }
   let o = dgRoomOrigin(run, node);
-  let y0 = dgDecorOf(run, node) ? o.y - 1 : o.y; // the layer under a room structure (see dgArenaWork)
+  let y0 = o.y - 2; // under the floor: a lair's base layer, a pit, a water puddle's bottom
   return { x0: o.x, x1: o.x + node.w + DG.doorDepth, y0: y0, y1: o.y + dgHeight(node, run) - 1, z0: o.z, z1: o.z + node.l - 1 };
 };
 
