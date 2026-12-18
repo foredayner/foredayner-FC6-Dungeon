@@ -3,7 +3,7 @@ console.info("[FC6-Dungeon] dungeon.js loaded");
 // FC6-Dungeon: a short Slay-the-Spire style run, alone or as a party.
 //   /dungeon                   start a run with a random seed (alone, or as party leader with the whole party)
 //   /dungeon seed <n>          start with seed n (same seed = same map, rooms, room types, theme and boss)
-//   /dungeon theme <theme> [n] start with this theme (graveyard, lava, ice, ruins), seed n or a random one
+//   /dungeon theme <theme> [n] start with this theme (graveyard, lava, ice, ruins, kitchen), seed n or a random one
 //   /dungeon map               show the map in chat (only on request; the rooms show a hologram map)
 //   /dungeon leave             leave the run (the others go on)
 //   /dungeon invite <player>   invite a player to your party (you become the leader)
@@ -95,9 +95,12 @@ const DG_PALETTE = {
 };
 
 // Themes: every run has one. It decides the mobs, the boss and the blocks of the fighting rooms.
-// combat / elite / minions: { id, hand?, armor?, health? } picked at random. bosses: one is picked by the seed;
+// combat / elite / minions: { id, hand?, armor?, health?, nbt? } picked at random (nbt: extra NBT, e.g. "Elite:1b"). bosses: one is picked by the seed;
 // `health` is the mod's own value and is only raised for a party (bossHealthPerExtraPlayer).
 // palette: blocks of the combat, elite and boss rooms (treasure and event rooms keep DG_PALETTE).
+// the Cooking Boss mod's ingredient mobs (normal and, with {Elite:1b}, elite)
+const DG_KITCHEN_MOBS = ["pumpkin_slime", "potato_bug", "tomato_creeper", "shroom_cow", "pepper_blaze", "onion_zombie", "lettuce_enderman", "bacon_pig"];
+
 const DG_THEMES = {
   graveyard: {
     name: "묘지",
@@ -251,8 +254,47 @@ const DG_THEMES = {
       boss: { floor: "minecraft:mud_bricks", wall: "minecraft:chiseled_stone_bricks", ceil: "minecraft:mossy_cobblestone", light: "minecraft:ochre_froglight" },
     },
   },
+  // cooking dungeon: ingredient mobs and the chef from the Cooking Boss mod (needs CookingBoss 0.5.0 or later;
+  // lettuce enderman, bacon pig and the apprentice chef need 0.6.0 and are skipped while they are missing).
+  // A modern, clean kitchen: white tiles, quartz walls, counters with ovens and sinks along the walls.
+  // Combat and elite rooms are "stations": a fixed group of mobs per room, named when the run walks in.
+  // Elite = the same mob with {Elite:1b} (more health, bigger, glowing, its food's own trait);
+  // the apprentice chef is always elite by itself. The boss room is 20 high for the chef's quarter view.
+  kitchen: {
+    name: "주방",
+    color: "yellow",
+    requires: "cookingboss",
+    combat: DG_KITCHEN_MOBS.map((id) => ({ id: `cookingboss:${id}` })),
+    elite: DG_KITCHEN_MOBS.map((id) => ({ id: `cookingboss:${id}`, nbt: "Elite:1b" })),
+    squads: [
+      { name: "채소 손질대", mobs: ["onion_zombie", "potato_bug", "lettuce_enderman", "potato_bug", "onion_zombie"] },
+      { name: "수프 코너", mobs: ["pumpkin_slime", "tomato_creeper", "pumpkin_slime", "tomato_creeper", "pumpkin_slime"] },
+      { name: "그릴 스테이션", mobs: ["pepper_blaze", "bacon_pig", "pepper_blaze", "bacon_pig", "shroom_cow"] },
+      { name: "식재료 창고", mobs: ["shroom_cow", "potato_bug", "lettuce_enderman", "onion_zombie", "pumpkin_slime"] },
+    ],
+    eliteSquads: [
+      { name: "숙성실", mobs: ["pumpkin_slime*", "tomato_creeper*"] },
+      { name: "매운 그릴", mobs: ["pepper_blaze*", "bacon_pig*"] },
+      { name: "견습 요리사의 조리대", mobs: ["apprentice_chef", "onion_zombie*"] },
+      { name: "버섯 저장고", mobs: ["shroom_cow*", "lettuce_enderman*"] },
+    ],
+    bosses: [{ id: "cookingboss:chef_boss", name: "파멸의 셰프", health: 300 }],
+    bossCenter: true, // the chef's kitchen is laid out around where he appears: the middle of the room
+    bossMinions: 0, // weapons are off in the kitchen phase, so minions there could never be killed
+    minions: [{ id: "cookingboss:potato_bug" }],
+    heights: { boss: 20 },
+    counters: true,
+    palette: {
+      combat: { floor: "minecraft:white_concrete", floor2: "minecraft:light_gray_concrete", wall: "minecraft:quartz_bricks", ceil: "minecraft:smooth_quartz", light: "minecraft:sea_lantern" },
+      elite: { floor: "minecraft:white_concrete", floor2: "minecraft:gray_concrete", wall: "minecraft:smooth_quartz", ceil: "minecraft:white_concrete", light: "minecraft:sea_lantern" },
+      treasure: { floor: "minecraft:white_concrete", floor2: "minecraft:light_blue_concrete", wall: "minecraft:quartz_bricks", ceil: "minecraft:smooth_quartz", light: "minecraft:sea_lantern" },
+      event: { floor: "minecraft:white_concrete", floor2: "minecraft:light_gray_concrete", wall: "minecraft:quartz_bricks", ceil: "minecraft:smooth_quartz", light: "minecraft:sea_lantern" },
+      boss: { floor: "minecraft:white_concrete", floor2: "minecraft:light_gray_concrete", wall: "minecraft:quartz_bricks", ceil: "minecraft:smooth_quartz", light: "minecraft:sea_lantern" },
+    },
+  },
 };
-const DG_THEME_KEYS = Object.keys(DG_THEMES);
+// themes whose mod (requires) is missing are left out
+const DG_THEME_KEYS = Object.keys(DG_THEMES).filter((k) => !DG_THEMES[k].requires || Platform.isLoaded(DG_THEMES[k].requires));
 
 // Boss arenas: a boss with `arena` fights in its mod's own structure instead of the plain boss room.
 // The structure is put together from its template pieces (as the mod does) where the boss room would stand,
@@ -262,7 +304,8 @@ const DG_THEME_KEYS = Object.keys(DG_THEMES);
 //   enter: where the run arrives   boss: where the boss appears   chest: the reward chest
 //   exit: the return door (2 wide along z, iron bars at x, emerald alcove behind it towards +x)
 //   remove: blocks to take out after placing (structure blocks the mod uses as spawn markers)
-//   enclose: true puts walls, a floor and a lit ceiling (the theme's boss palette) around an open structure
+//   enclose: true puts walls, a floor and a lit ceiling (the theme's boss palette) one block outside the
+//   structure, so nobody walks or looks out into the void; fillFloor also fills holes in the structure's floor
 // boss may also be [x, y, z] (y: where it stands) when it does not stand on the floor.
 // kind "room": a small open structure (a nest, a shrine) set into the middle of the plain boss room instead,
 // so the room keeps its walls, doors and entry. Air in the template is skipped. Points are [x, y, z] in the
@@ -281,6 +324,7 @@ const DG_ARENAS = {
     ],
     size: [85, 82, 85],
     floor: 42,
+    enclose: true,
     enter: [20, 42],
     boss: [56, 42],
     chest: [42, 52],
@@ -296,6 +340,7 @@ const DG_ARENAS = {
     pieces: [["legendary_monsters:collapsed_kingdom_arena", 0, 0, 0]],
     size: [47, 25, 58],
     floor: 3,
+    enclose: true,
     enter: [23, 18],
     boss: [23, 32],
     chest: [23, 24],
@@ -311,6 +356,7 @@ const DG_ARENAS = {
     size: [47, 22, 47],
     floor: 0,
     enclose: true,
+    fillFloor: true,
     enter: [5, 23],
     boss: [23, 2, 23],
     chest: [20, 30],
@@ -322,6 +368,7 @@ const DG_ARENAS = {
     pieces: [["legendary_monsters:ancient_stronghold", 0, 0, 0]],
     size: [75, 24, 75],
     floor: 0,
+    enclose: true,
     enter: [27, 37],
     boss: [40, 37],
     chest: [33, 37],
@@ -505,7 +552,11 @@ const dgGenerateMap = (seed, forceTheme) => {
 const dgTheme = (run) => DG_THEMES[run.map.theme] || DG_THEMES.graveyard;
 
 /** Inside height + floor and ceiling of a room. */
-const dgHeight = (node) => (node.type === "boss" ? DG.bossHeight : node.type === "elite" ? DG.eliteHeight : DG.roomHeight);
+const dgHeight = (node, run) => {
+  let own = run ? dgTheme(run).heights : null; // a theme can make a room type taller (kitchen: the chef's camera)
+  if (own && own[node.type]) return own[node.type];
+  return node.type === "boss" ? DG.bossHeight : node.type === "elite" ? DG.eliteHeight : DG.roomHeight;
+};
 
 /** Where a room of a run stands. */
 const dgRoomOrigin = (run, node) => ({
@@ -591,11 +642,12 @@ const dgBuildRoom = (level, run, node) => {
   let p = dgTheme(run).palette[node.type] || DG_PALETTE[node.type];
   let x2 = o.x + node.w - 1;
   let z2 = o.z + node.l - 1;
-  let y2 = o.y + dgHeight(node) - 1;
+  let y2 = o.y + dgHeight(node, run) - 1;
   for (let x = o.x; x <= x2; x++) {
     for (let z = o.z; z <= z2; z++) {
       let edge = x === o.x || x === x2 || z === o.z || z === z2;
-      dgSet(level, x, o.y, z, p.floor);
+      // floor2: big 2x2 tiles in two colours (the kitchen)
+      dgSet(level, x, o.y, z, p.floor2 && (((x - o.x) >> 1) + ((z - o.z) >> 1)) % 2 === 1 ? p.floor2 : p.floor);
       let lamp = !edge && (x - o.x) % 4 === 2 && (z - o.z) % 4 === 2;
       dgSet(level, x, y2, z, lamp ? p.light : p.ceil);
       if (edge) for (let y = o.y + 1; y < y2; y++) dgSet(level, x, y, z, p.wall);
@@ -611,9 +663,25 @@ const dgBuildRoom = (level, run, node) => {
       for (let y = o.y + 1; y < y2; y++) dgSet(level, o.x + pos[0], y, o.z + pos[1], p.wall);
     });
   }
+  if (dgTheme(run).counters) dgBuildCounters(level, run, node, o); // the boss's kitchen (15x15) stays clear of them
   dgBuildDoors(level, run, node);
   // where you arrive: a marker of the room's own type in the west wall
   dgSet(level, o.x, o.y + 4, o.z + Math.floor(node.l / 2), DG_TYPE[node.type].marker);
+};
+
+/** Kitchen counters along the north and south walls: white worktops with an oven, a sink and a cupboard here and there. */
+const dgBuildCounters = (level, run, node, o) => {
+  let pattern = ["minecraft:smooth_quartz", "minecraft:smoker", "minecraft:smooth_quartz", "minecraft:smooth_quartz", "minecraft:water_cauldron", "minecraft:smooth_quartz", "minecraft:barrel"];
+  [1, node.l - 2].forEach((dz) => {
+    for (let dx = 3; dx <= node.w - 4; dx++) {
+      let id = pattern[(dx - 3) % pattern.length];
+      if (id === "minecraft:water_cauldron") {
+        level.setBlock(new $DgBlockPos(o.x + dx, o.y + 1, o.z + dz), dgState(id).setValue($DgCauldronLevel, $DgInteger.valueOf(3)), 2);
+      } else dgSet(level, o.x + dx, o.y + 1, o.z + dz, id);
+      // cupboards on the wall above every other worktop
+      if (dx % 2 === 1) dgSet(level, o.x + dx, o.y + 3, o.z + dz, "minecraft:white_concrete");
+    }
+  });
 };
 
 /** The exit doors of a room: iron bars, a marker over each and an emerald alcove behind. */
@@ -637,6 +705,8 @@ const dgBuildDoors = (level, run, node) => {
   });
 };
 
+const $DgCauldronLevel = Java.loadClass("net.minecraft.world.level.block.LayeredCauldronBlock").LEVEL;
+const $DgInteger = Java.loadClass("java.lang.Integer");
 const $DgPlaceSettings = Java.loadClass("net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings");
 const $DgIgnoreProcessor = Java.loadClass("net.minecraft.world.level.levelgen.structure.templatesystem.BlockIgnoreProcessor");
 
@@ -758,8 +828,10 @@ const dgEncloseArena = (level, run, arena, b) => {
       } else {
         // the floor under the structure, and the structure's own floor where it has holes (its round edge)
         dgSet(level, x, y0, z, p.floor);
-        let pos = new $DgBlockPos(x, b.y + arena.floor, z);
-        if (level.getBlockState(pos).isAir()) level.setBlock(pos, floorState, 2);
+        if (arena.fillFloor) {
+          let pos = new $DgBlockPos(x, b.y + arena.floor, z);
+          if (level.getBlockState(pos).isAir()) level.setBlock(pos, floorState, 2);
+        }
       }
     }
   }
@@ -781,7 +853,7 @@ const dgClearBounds = (run, node) => {
   }
   let o = dgRoomOrigin(run, node);
   let y0 = dgDecorOf(run, node) ? o.y - 1 : o.y; // the layer under a room structure (see dgArenaWork)
-  return { x0: o.x, x1: o.x + node.w + DG.doorDepth, y0: y0, y1: o.y + dgHeight(node) - 1, z0: o.z, z1: o.z + node.l - 1 };
+  return { x0: o.x, x1: o.x + node.w + DG.doorDepth, y0: y0, y1: o.y + dgHeight(node, run) - 1, z0: o.z, z1: o.z + node.l - 1 };
 };
 
 /** Turns one x slice of a box into air. Returns how many positions it looked at. */
@@ -847,7 +919,7 @@ const dgRoomBox = (run, node) => {
     let b = dgArenaBase(run, node, arena);
     return new $DgAABB(b.x, b.y, b.z, b.x + arena.size[0], b.y + arena.size[1], b.z + arena.size[2]);
   }
-  return new $DgAABB(o.x, o.y, o.z, o.x + node.w, o.y + dgHeight(node), o.z + node.l);
+  return new $DgAABB(o.x, o.y, o.z, o.x + node.w, o.y + dgHeight(node, run), o.z + node.l);
 };
 
 /** Mobs of a room that are still alive. */
@@ -1035,6 +1107,7 @@ const dgSummon = (server, level, run, node, mob, extra, spot) => {
       "ArmorDropChances:[0f,0f,0f,0f]"
     );
   }
+  if (mob.nbt) nbt.push(mob.nbt);
   if (extra) nbt.push(extra);
   dgCommand(server, `summon ${mob.id} ${spot.x} ${spot.y} ${spot.z} {${nbt.join(",")}}`);
 };
@@ -1062,7 +1135,44 @@ const dgChest = (server, run, node, lootTable) => {
   dgCommand(server, `setblock ${x} ${y} ${z} ${dgChestBlock()}[facing=west]{LootTable:"${lootTable}"}`);
 };
 
-const dgPickMob = (list) => list[Math.floor(Math.random() * list.length)];
+let dgKnownMobs = {};
+/** Whether a mob's mod is installed (a theme may list mobs of a newer mod version). */
+const dgMobExists = (id) => {
+  if (dgKnownMobs[id] === undefined) dgKnownMobs[id] = dgTry(() => $DgRegistries.ENTITY_TYPE.containsKey($DgRL.parse(id))) === true;
+  return dgKnownMobs[id];
+};
+
+/** A random mob of a list, leaving out mobs that are not installed (null when none is). */
+const dgPickMob = (list) => {
+  let ok = list.filter((m) => dgMobExists(m.id));
+  return ok.length > 0 ? ok[Math.floor(Math.random() * ok.length)] : null;
+};
+
+/** A squad entry: "name" is a normal mob of the theme's mod, "name*" its elite version, "ns:name" any mob. */
+const dgSquadMob = (entry) => {
+  let elite = entry.endsWith("*");
+  let name = elite ? entry.slice(0, -1) : entry;
+  let mob = { id: name.indexOf(":") >= 0 ? name : `cookingboss:${name}` };
+  if (elite) mob.nbt = "Elite:1b";
+  return mob;
+};
+
+/**
+ * Fills a combat or elite room with count mobs. With squads (a theme's fixed groups, e.g. the kitchen's
+ * stations) one squad is picked and its mobs come in its order; otherwise mobs are picked from the list.
+ */
+const dgFillRoom = (server, level, run, node, count, squads, list) => {
+  let mobs = null;
+  if (squads && squads.length > 0) {
+    let squad = squads[Math.floor(Math.random() * squads.length)];
+    mobs = squad.mobs.map(dgSquadMob).filter((m) => dgMobExists(m.id));
+    if (mobs.length > 0) dgTellRun(server, run, `이번 방: ${squad.name}`, dgTheme(run).color || "yellow");
+  }
+  for (let i = 0; i < count; i++) {
+    let mob = mobs && mobs.length > 0 ? mobs[i % mobs.length] : dgPickMob(list);
+    if (mob) dgSummon(server, level, run, node, mob);
+  }
+};
 
 /** The boss of a run, picked by the seed from its theme. */
 const dgBossOf = (run) => {
@@ -1082,12 +1192,12 @@ const dgPopulate = (server, level, run, node, players) => {
     let hi = DG.combatCount[1];
     let base = lo + ((hi - lo) * node.column) / Math.max(1, DG.columns - 2);
     let count = Math.round(base * mobScale);
-    for (let i = 0; i < count; i++) dgSummon(server, level, run, node, dgPickMob(theme.combat));
+    dgFillRoom(server, level, run, node, count, theme.squads, theme.combat);
     return false;
   }
   if (node.type === "elite") {
     let count = Math.round(DG.eliteCount * mobScale);
-    for (let i = 0; i < count; i++) dgSummon(server, level, run, node, dgPickMob(theme.elite));
+    dgFillRoom(server, level, run, node, count, theme.eliteSquads, theme.elite);
     return false;
   }
   if (node.type === "boss") {
@@ -1105,13 +1215,16 @@ const dgPopulate = (server, level, run, node, players) => {
         : { x: o.x + arena.boss[0] + 0.5, y: o.y + 1, z: o.z + arena.boss[1] + 0.5 }
       : dp
       ? { x: dp.x + 0.5, y: dp.y, z: dp.z + 0.5 }
+      : theme.bossCenter
+      ? { x: o.x + Math.floor(node.w / 2) + 0.5, y: o.y + 1, z: o.z + Math.floor(node.l / 2) + 0.5 }
       : { x: o.x + Math.floor(node.w * 0.65) + 0.5, y: o.y + 1, z: o.z + Math.floor(node.l / 2) + 0.5 };
     dgSummon(server, level, run, node, boss, `CustomName:'"${b.name}"',CustomNameVisible:1b,Glowing:1b`, center);
-    let minions = Math.round(DG.bossMinionCount * mobScale);
+    let minions = Math.round((theme.bossMinions === undefined ? DG.bossMinionCount : theme.bossMinions) * mobScale);
     for (let i = 0; i < minions; i++) {
       // in an arena the minions stand around the boss (the plain-room spots may be outside the arena floor)
       let near = arena ? { x: center.x + (Math.random() < 0.5 ? -4 : 4), y: center.y, z: center.z + Math.floor(Math.random() * 9) - 4 } : null;
-      dgSummon(server, level, run, node, dgPickMob(theme.minions), null, near);
+      let minion = dgPickMob(theme.minions);
+      if (minion) dgSummon(server, level, run, node, minion, null, near);
     }
     return false;
   }
