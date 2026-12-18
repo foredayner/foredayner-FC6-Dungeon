@@ -1,0 +1,36 @@
+{
+  "providers": [
+    {
+      "type": "bitmap",
+      "file": "fc6dungeon:font/runner.png",
+      "height": 48,
+      "ascent": 38,
+      "chars": [
+        "\ue100\ue101\ue102\ue103\ue104\ue105\ue106\ue107\ue108\ue109"
+      ]
+    },
+    {
+      "type": "space",
+      "advances": {
+        "\ue1e0": 1,
+        "\ue1f0": -1,
+        "\ue1e1": 2,
+        "\ue1f1": -2,
+        "\ue1e2": 4,
+        "\ue1f2": -4,
+        "\ue1e3": 8,
+        "\ue1f3": -8,
+        "\ue1e4": 16,
+        "\ue1f4": -16,
+        "\ue1e5": 32,
+        "\ue1f5": -32,
+        "\ue1e6": 64,
+        "\ue1f6": -64,
+        "\ue1e7": 128,
+        "\ue1f7": -128,
+        "\ue1e8": 256,
+        "\ue1f8": -256
+      }
+    }
+  ]
+}

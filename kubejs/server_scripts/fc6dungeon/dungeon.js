@@ -65,6 +65,13 @@ const DG = {
   doorBlock: "minecraft:emerald_block",
   // taking a finished run apart: blocks looked at per tick (spread over many ticks so the game does not freeze)
   cleanupBlocksPerTick: 10000,
+  // building and taking apart share this much server time per tick (ms; a tick is 50 ms). Everything is done a
+  // little every tick, so nobody on the server feels a run start; only the players starting wait for room 1.
+  workMsPerTick: 8,
+  // a structure template is placed in slices of about this many blocks
+  templateSliceBlocks: 1024,
+  // an arena's walls: x rows planned per step
+  encloseRowsPerStep: 2,
 };
 
 // name, chat colour, block over the door, icon on the hologram map, boss bar colour
@@ -616,12 +623,39 @@ const dgState = (id) => {
  * neighbours when placed (a jack o'lantern checks for a golem shape), and that fails in a chunk not loaded yet.
  */
 const dgLoadArea = (level, x0, z0, x1, z1) => {
+  if (dgRec) {
+    dgRec.areas.push([x0, z0, x1, z1]); // loaded when the blocks are really set
+    return;
+  }
   for (let cx = (x0 >> 4) - 1; cx <= (x1 >> 4) + 1; cx++) {
     for (let cz = (z0 >> 4) - 1; cz <= (z1 >> 4) + 1; cz++) level.getChunk(cx, cz);
   }
 };
 
-const dgSet = (level, x, y, z, id) => level.setBlock(new $DgBlockPos(x, y, z), dgState(id), 2);
+/**
+ * While a room is planned (dgPlanNode), block changes are only written down in dgRec and set later, a few
+ * every tick (dgBuildWork). Reads made while planning see the planned blocks first.
+ */
+let dgRec = null;
+const dgSetState = (level, x, y, z, state) => {
+  if (dgRec) {
+    dgRec.ops.push([x, y, z, state]);
+    dgRec.map[`${x},${y},${z}`] = state;
+  } else level.setBlock(new $DgBlockPos(x, y, z), state, 2);
+};
+const dgSet = (level, x, y, z, id) => dgSetState(level, x, y, z, dgState(id));
+const dgIsAir = (level, x, y, z) => {
+  if (dgRec) {
+    let planned = dgRec.map[`${x},${y},${z}`];
+    if (planned !== undefined) return planned.isAir();
+  }
+  return level.getBlockState(new $DgBlockPos(x, y, z)).isAir();
+};
+/** Runs fn now, or (while planning) at its turn among the planned blocks. */
+const dgLater = (fn) => {
+  if (dgRec) dgRec.ops.push(fn);
+  else fn();
+};
 
 const dgCommand = (server, command) => server.runCommandSilent(`execute in ${DG.dimension} run ${command}`);
 
@@ -756,8 +790,14 @@ const DG_PILLARS = {
     name: "흩어진 기둥",
     at: (w, l, r) => {
       let out = [];
-      let n = Math.max(4, Math.floor((w * l) / 90));
-      for (let i = 0; i < n; i++) out.push([5 + r.int(w - 10), 4 + r.int(l - 8)]);
+      // random places in the north half, mirrored to the south: left-right symmetric seen from the entry
+      let n = Math.max(2, Math.floor((w * l) / 180));
+      let half = Math.floor((l - 1) / 2);
+      for (let i = 0; i < n; i++) {
+        let x = 5 + r.int(w - 10);
+        let z = 4 + r.int(Math.max(1, half - 5));
+        out.push([x, z], [x, l - 1 - z]);
+      }
       return out;
     },
   },
@@ -926,6 +966,7 @@ const dgBuildPreset = (level, run, node, o, p, y2) => {
   let w = node.w;
   let l = node.l;
   let r = dgRandom(preset.seed);
+  for (let i = 0; i < 12; i++) r.next(); // the first numbers of a small seed are small too
   let reserved = dgReservedFn(run, node, o);
   let middle = node.type === "combat" || node.type === "elite";
   let solid = {};
@@ -1008,7 +1049,7 @@ const dgBuildPreset = (level, run, node, o, p, y2) => {
 };
 
 const dgSetIfAir = (level, x, y, z, id) => {
-  if (level.getBlockState(new $DgBlockPos(x, y, z)).isAir()) dgSet(level, x, y, z, id);
+  if (dgIsAir(level, x, y, z)) dgSet(level, x, y, z, id);
 };
 
 /** A hazard floor block: magma, ice or soul sand in the floor, cobwebs or a water puddle (kept from running out). */
@@ -1030,7 +1071,7 @@ const dgBuildCounters = (level, run, node, o) => {
   [1, node.l - 2].forEach((dz) => {
     for (let dx = 3; dx <= node.w - 4; dx++) {
       let id = pattern[(dx - 3) % pattern.length];
-      if (!level.getBlockState(new $DgBlockPos(o.x + dx, o.y + 1, o.z + dz)).isAir()) continue; // a preset's wall
+      if (!dgIsAir(level, o.x + dx, o.y + 1, o.z + dz)) continue; // a preset's wall
       if ((dx - 3) % 9 === 8) {
         // a fridge: two blocks of steel with a cupboard over it
         dgSet(level, o.x + dx, o.y + 1, o.z + dz, "minecraft:iron_block");
@@ -1039,7 +1080,7 @@ const dgBuildCounters = (level, run, node, o) => {
         continue;
       }
       if (id === "minecraft:water_cauldron") {
-        level.setBlock(new $DgBlockPos(o.x + dx, o.y + 1, o.z + dz), dgState(id).setValue($DgCauldronLevel, $DgInteger.valueOf(3)), 2);
+        dgSetState(level, o.x + dx, o.y + 1, o.z + dz, dgState(id).setValue($DgCauldronLevel, $DgInteger.valueOf(3)));
       } else dgSet(level, o.x + dx, o.y + 1, o.z + dz, id);
       // cupboards on the wall above every other worktop
       if (dx % 2 === 1) dgSet(level, o.x + dx, o.y + 3, o.z + dz, "minecraft:white_concrete");
@@ -1072,6 +1113,9 @@ const $DgCauldronLevel = Java.loadClass("net.minecraft.world.level.block.Layered
 const $DgInteger = Java.loadClass("java.lang.Integer");
 const $DgPlaceSettings = Java.loadClass("net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings");
 const $DgIgnoreProcessor = Java.loadClass("net.minecraft.world.level.levelgen.structure.templatesystem.BlockIgnoreProcessor");
+const $DgBoundingBox = Java.loadClass("net.minecraft.world.level.levelgen.structure.BoundingBox");
+const $DgTicketType = Java.loadClass("net.minecraft.server.level.TicketType");
+const $DgChunkPos = Java.loadClass("net.minecraft.world.level.ChunkPos");
 
 /** The arena entry of a node's boss (either kind), or null. */
 const dgArenaEntry = (run, node) => {
@@ -1109,10 +1153,30 @@ const dgPlaceTemplate = (level, id, x, y, z, skipAir) => {
   let pos = new $DgBlockPos(x, y, z);
   let template = level.getServer().getStructureManager().get($DgRL.parse(id));
   if (!template.isPresent()) throw `구조물 템플릿 없음: ${id}`;
-  let settings = new $DgPlaceSettings();
-  settings.setIgnoreEntities(true);
-  if (skipAir) settings.addProcessor($DgIgnoreProcessor.STRUCTURE_AND_AIR);
-  template.get().placeInWorld(level, pos, pos, settings, level.getRandom(), 2);
+  let place = (box) => {
+    let settings = new $DgPlaceSettings();
+    settings.setIgnoreEntities(true);
+    if (skipAir) settings.addProcessor($DgIgnoreProcessor.STRUCTURE_AND_AIR);
+    if (box) settings.setBoundingBox(box);
+    template.get().placeInWorld(level, pos, pos, settings, level.getRandom(), 2);
+  };
+  if (!dgRec) {
+    place(null);
+    return;
+  }
+  // while planning: in x slices, one slice per step, so a big structure is spread over many ticks
+  let size = template.get().getSize();
+  let sx = size.getX();
+  let sy = size.getY();
+  let sz = size.getZ();
+  let step = Math.max(1, Math.floor(DG.templateSliceBlocks / Math.max(1, sy * sz)));
+  let ystep = step > 1 ? sy : Math.max(1, Math.floor(DG.templateSliceBlocks / Math.max(1, sz)));
+  for (let dx = 0; dx < sx; dx += step) {
+    for (let dy = 0; dy < sy; dy += ystep) {
+      let box = new $DgBoundingBox(x + dx, y + dy, z, x + Math.min(sx, dx + step) - 1, y + Math.min(sy, dy + ystep) - 1, z + sz - 1);
+      dgRec.ops.push(() => place(box));
+    }
+  }
 };
 
 /** World corner of an arena (its floor at DG.floorY). */
@@ -1155,14 +1219,17 @@ const dgArenaWork = (level, run) => {
     return true;
   }
   let arena = dgArenaOf(run, node);
-  let last = arena.pieces.length + (arena.enclose ? 1 : 0);
+  // the walls go up a few x rows per step
+  let wallSteps = arena.enclose ? Math.ceil((arena.size[0] + 2) / DG.encloseRowsPerStep) : 0;
+  let last = arena.pieces.length + wallSteps;
   if (step > last) return false;
   let b = dgArenaBase(run, node, arena);
   if (step < arena.pieces.length) {
     let piece = arena.pieces[step];
     dgStep(`구조물 ${piece[0]}`, () => dgPlaceTemplate(level, piece[0], b.x + piece[1], b.y + piece[2], b.z + piece[3], false));
   } else if (step < last) {
-    dgStep("경기장 벽", () => dgEncloseArena(level, run, arena, b));
+    let from = (step - arena.pieces.length) * DG.encloseRowsPerStep;
+    dgStep("경기장 벽", () => dgEncloseArena(level, run, arena, b, from, from + DG.encloseRowsPerStep - 1));
   } else {
     arena.remove.forEach((r) => dgSet(level, b.x + r[0], b.y + r[1], b.z + r[2], "minecraft:air"));
     dgBuildDoors(level, run, node);
@@ -1172,7 +1239,7 @@ const dgArenaWork = (level, run) => {
 };
 
 /** Walls, floor and a lit ceiling one block outside an open arena (only where the structure left air). */
-const dgEncloseArena = (level, run, arena, b) => {
+const dgEncloseArena = (level, run, arena, b, rowFrom, rowTo) => {
   let p = dgTheme(run).palette.boss || DG_PALETTE.boss;
   let x0 = b.x - 1;
   let x1 = b.x + arena.size[0];
@@ -1181,7 +1248,9 @@ const dgEncloseArena = (level, run, arena, b) => {
   let y0 = b.y - 1;
   let y1 = b.y + arena.size[1];
   let floorState = dgState(p.floor);
-  for (let x = x0; x <= x1; x++) {
+  let xa = rowFrom === undefined ? x0 : Math.max(x0, x0 + rowFrom);
+  let xb = rowTo === undefined ? x1 : Math.min(x1, x0 + rowTo);
+  for (let x = xa; x <= xb; x++) {
     for (let z = z0; z <= z1; z++) {
       let edge = x === x0 || x === x1 || z === z0 || z === z1;
       let lamp = !edge && (x - x0) % 6 === 3 && (z - z0) % 6 === 3;
@@ -1192,8 +1261,11 @@ const dgEncloseArena = (level, run, arena, b) => {
         // the floor under the structure, and the structure's own floor where it has holes (its round edge)
         dgSet(level, x, y0, z, p.floor);
         if (arena.fillFloor) {
+          // looked at once the structure is really there
           let pos = new $DgBlockPos(x, b.y + arena.floor, z);
-          if (level.getBlockState(pos).isAir()) level.setBlock(pos, floorState, 2);
+          dgLater(() => {
+            if (level.getBlockState(pos).isAir()) level.setBlock(pos, floorState, 2);
+          });
         }
       }
     }
@@ -1204,6 +1276,244 @@ const dgEncloseArena = (level, run, arena, b) => {
 const dgFinishArena = (level, run) => {
   let guard = 0;
   while (dgArenaWork(level, run) && guard++ < 100);
+};
+
+// =====================================================================================================
+// Building in the background. A run's rooms are planned one at a time (dgPlanNode writes the blocks down
+// without setting them) and the blocks are set a few every tick (dgBuildWork, DG.workMsPerTick), so a run
+// start never freezes the server for the others. The players starting wait (at home) only until the first
+// room is up; the other rooms and the boss arena follow while they fight. run.built (saved) marks finished
+// rooms; after a restart an unfinished room is simply planned and set again.
+// =====================================================================================================
+
+const dgBuildJobs = {}; // run id -> the room being set: { node, ops, areas, i }
+
+/** Plans one room (and the arena or lair of the boss room) without setting a block. */
+const dgPlanNode = (level, run, node) => {
+  dgRec = { ops: [], map: {}, areas: [] };
+  try {
+    dgBuildRoom(level, run, node);
+    if (dgArenaNode(run) === node) run.arenaStep = 0; // its arena or lair follows, a step per job (dgPlanArenaStep)
+    return { node: node.id, ops: dgRec.ops, areas: dgRec.areas, i: 0 };
+  } finally {
+    dgRec = null;
+  }
+};
+
+/** Plans the next step of the run's arena, or returns null when it is all planned. */
+const dgPlanArenaStep = (level, run) => {
+  let node = dgArenaNode(run);
+  if (!node) return null;
+  dgRec = { ops: [], map: {}, areas: [] };
+  try {
+    if (!dgArenaWork(level, run)) return null;
+    return { node: node.id, ops: dgRec.ops, areas: dgRec.areas, i: 0 };
+  } finally {
+    dgRec = null;
+  }
+};
+
+const dgNextToBuild = (run) => {
+  let nodes = run.map.nodes;
+  for (let i = 0; i < nodes.length; i++) if (!run.built[nodes[i].id]) return nodes[i];
+  return null;
+};
+
+/** Is this room ready? (Runs saved before background building have all their rooms.) */
+const dgBuilt = (run, nodeId) => !run.built || !!run.built[nodeId];
+
+/** How far the first room is (0..100), for the players waiting to go in. */
+const dgFirstRoomProgress = (run) => {
+  let job = dgBuildJobs[run.id];
+  if (dgBuilt(run, 0)) return 100;
+  if (!job || job.node !== 0 || job.ops.length === 0) return 0;
+  return Math.floor((job.i * 100) / job.ops.length);
+};
+
+/**
+ * The chunks a job builds in (and one around) must be loaded before its blocks are set. Loading them all at
+ * once would freeze the server (a new slot's chunks are generated first), so they are asked for with a ticket
+ * and loaded by the game in the background; the job waits until they are all there.
+ */
+const dgChunksReady = (level, job) => {
+  if (!job.chunks) {
+    let seen = {};
+    job.chunks = [];
+    job.areas.forEach((a) => {
+      for (let cx = (a[0] >> 4) - 1; cx <= (a[2] >> 4) + 1; cx++) {
+        for (let cz = (a[1] >> 4) - 1; cz <= (a[3] >> 4) + 1; cz++) {
+          if (seen[`${cx},${cz}`]) continue;
+          seen[`${cx},${cz}`] = true;
+          job.chunks.push([cx, cz]);
+        }
+      }
+    });
+  }
+  // a portal ticket keeps a chunk loaded for 15 s; asked again every 10 s while the job runs
+  if (job.ticketTick === undefined || dgTicks - job.ticketTick >= 200) {
+    job.ticketTick = dgTicks;
+    let source = level.getChunkSource();
+    job.chunks.forEach((c) => source.addRegionTicket($DgTicketType.PORTAL, new $DgChunkPos(c[0], c[1]), 0, new $DgBlockPos(c[0] * 16, 0, c[1] * 16)));
+  }
+  for (let i = 0; i < job.chunks.length; i++) if (!level.hasChunk(job.chunks[i][0], job.chunks[i][1])) return false;
+  return true;
+};
+
+/** Sets planned blocks until the tick's time is used up. */
+const dgBuildWork = (server, until) => {
+  let data = dgData(server);
+  let level = server.getLevel(DG.dimension);
+  Object.keys(dgBuildJobs).forEach((id) => {
+    if (!data.runs[id]) delete dgBuildJobs[id]; // the run ended meanwhile
+  });
+  Object.keys(data.runs).forEach((id) => {
+    let run = data.runs[id];
+    if (!run || !run.built) return;
+    while (Date.now() < until && data.runs[id]) {
+      let job = dgBuildJobs[id];
+      if (!job) {
+        let node = dgNextToBuild(run);
+        if (!node) return;
+        try {
+          job = dgPlanNode(level, run, node);
+        } catch (err) {
+          console.error(`[FC6-Dungeon] 방 ${node.id} 짓기 실패: ${err}`);
+          run.built[node.id] = true; // never try the same broken room forever
+          continue;
+        }
+        dgBuildJobs[id] = job;
+      }
+      if (!dgChunksReady(level, job)) return; // loading in the background, the blocks follow next ticks
+      while (job.i < job.ops.length && Date.now() < until) {
+        let op = job.ops[job.i++];
+        try {
+          if (typeof op === "function") op();
+          else level.setBlock(new $DgBlockPos(op[0], op[1], op[2]), op[3], 2);
+        } catch (err) {
+          console.error(`[FC6-Dungeon] 블록 놓기 실패 (방 ${job.node}): ${err}`);
+        }
+      }
+      if (job.i < job.ops.length) return;
+      delete dgBuildJobs[id];
+      let arenaNode = dgArenaNode(run);
+      if (arenaNode && arenaNode.id === job.node) {
+        let next = null;
+        try {
+          next = dgPlanArenaStep(level, run);
+        } catch (err) {
+          console.error(`[FC6-Dungeon] 경기장 짓기 실패: ${err}`);
+        }
+        if (next) {
+          dgBuildJobs[id] = next;
+          continue;
+        }
+      }
+      run.built[job.node] = true;
+      dgSave(server);
+      if (job.node === 0 && !run.entered) dgBeginRun(server, run);
+    }
+  });
+};
+
+/** The first room is up: everyone of the run who is online goes in. */
+const dgBeginRun = (server, run) => {
+  run.entered = true;
+  let players = [];
+  run.members.forEach((key) => {
+    let p = dgPlayer(server, key);
+    if (p && p.isAlive()) players.push(p);
+  });
+  try {
+    dgEnterRoom(server, run, 0, players);
+  } catch (err) {
+    // never leave the players half in a run: undo it (the rooms built so far are taken apart)
+    console.error(`[FC6 Dungeon] 던전 시작 실패: ${err}`);
+    players.forEach((p) => dgSay(p, `던전을 만들지 못했습니다: ${err}`, "red"));
+    dgEndRun(server, run, "failed");
+  }
+};
+
+// -----------------------------------------------------------------------------------------------------
+// While they wait, the players see a little runner game in the action bar (like the browser's dinosaur
+// game): Steve runs and jumps over cacti and spiders. The pictures are a font (kubejs/assets/fc6dungeon,
+// font/runner.json): \uE100 ground, \uE101 cactus, \uE102-3 spider, \uE104-5 Steve running,
+// \uE106-9 Steve in the air (higher and higher); \uE1E0+k moves right by 2^k pixels, \uE1F0+k left.
+// -----------------------------------------------------------------------------------------------------
+const DG_RUNNER = { cells: 10, cell: 33, steveX: 66, speed: 12, reach: 66, font: "fc6dungeon:runner" };
+const $DgComponent = Java.loadClass("net.minecraft.network.chat.Component");
+const $DgStyle = Java.loadClass("net.minecraft.network.chat.Style");
+
+/** Moves the text on by n pixels (n may be negative). */
+const dgRunnerSpace = (n) => {
+  let out = "";
+  let base = n < 0 ? 0xe1f0 : 0xe1e0;
+  let m = Math.abs(n);
+  for (let k = 8; k >= 0; k--) {
+    if (m & (1 << k)) out += String.fromCharCode(base + k);
+  }
+  return out;
+};
+
+/** The obstacles of the endless track: [x in pixels, 0 cactus / 1 spider], up to x. */
+const dgRunnerObstacles = (upTo) => {
+  let list = [];
+  let x = DG_RUNNER.cells * DG_RUNNER.cell;
+  for (let k = 0; x <= upTo; k++) {
+    let h = Math.imul(k + 1, 2654435761) >>> 0;
+    list.push([x, (h >>> 3) % 2]);
+    x += (7 + ((h >>> 8) % 6)) * DG_RUNNER.cell;
+  }
+  return list;
+};
+
+/** One frame of the runner game as an action bar line; pad: pixels after the text (keeps the line still). */
+const dgRunnerFrame = (frame, text, pad) => {
+  let R = DG_RUNNER;
+  let scroll = frame * R.speed;
+  let first = Math.floor(scroll / R.cell);
+  let shift = scroll % R.cell;
+  let obstacles = dgRunnerObstacles(scroll + (R.cells + 1) * R.cell);
+  let at = {};
+  obstacles.forEach((o) => (at[o[0] / R.cell] = o[1]));
+  let line = dgRunnerSpace(-shift);
+  for (let c = first; c <= first + R.cells; c++) {
+    let kind = at[c];
+    line += String.fromCharCode(kind === undefined ? 0xe100 : kind === 0 ? 0xe101 : 0xe102 + (frame >> 1) % 2);
+  }
+  line += dgRunnerSpace(shift - R.cell);
+  // Steve: in the air while an obstacle is close, higher the closer it is
+  let lift = 0;
+  let me = scroll + R.steveX;
+  obstacles.forEach((o) => {
+    let d = (o[0] - me) / R.reach;
+    if (Math.abs(d) < 1) lift = Math.max(lift, 9 * (1 - d * d));
+  });
+  let steve = lift < 1.5 ? 0xe104 + (frame >> 1) % 2 : lift < 4.5 ? 0xe106 : lift < 7 ? 0xe107 : lift < 8.5 ? 0xe108 : 0xe109;
+  line += dgRunnerSpace(R.steveX - R.cells * R.cell) + String.fromCharCode(steve) + dgRunnerSpace(R.cells * R.cell - R.steveX - R.cell);
+  let font = $DgStyle.EMPTY.withFont($DgRL.parse(R.font));
+  let pictures = $DgComponent.literal(line);
+  pictures.setStyle(font);
+  let after = $DgComponent.literal(dgRunnerSpace(pad || 0));
+  after.setStyle(font);
+  return $DgComponent.empty().append(pictures).append(dgText(`  ${text}`, "yellow")).append(after);
+};
+
+/** Players waiting for the first room see the runner game and how far the room is. */
+const dgShowBuildProgress = (server) => {
+  let runs = dgData(server).runs;
+  Object.keys(runs).forEach((id) => {
+    let run = runs[id];
+    if (!run || run.entered !== false) return;
+    if (run.waitTick === undefined) run.waitTick = dgTicks;
+    let percent = dgFirstRoomProgress(run);
+    // digits are 6 pixels wide: the same width for 5% and 100%, so the picture does not move
+    let pad = (3 - String(percent).length) * 6;
+    let text = dgRunnerFrame(Math.floor((dgTicks - run.waitTick) / 2), `던전 준비 중... ${percent}%`, pad);
+    run.members.forEach((key) => {
+      let p = dgPlayer(server, key);
+      if (p) p.setStatusMessage(text);
+    });
+  });
 };
 
 /** The block box a room takes (walls, door alcoves; the whole structure for an arena), inclusive. */
@@ -1231,6 +1541,16 @@ const dgClearSlice = (level, box, x) => {
   return (box.z1 - box.z0 + 1) * (box.y1 - box.y0 + 1);
 };
 
+/** Turns one column (x, z) of a box into air. Returns how many positions it looked at. */
+const dgClearColumn = (level, box, x, z) => {
+  let air = dgState("minecraft:air");
+  for (let y = box.y0; y <= box.y1; y++) {
+    let pos = new $DgBlockPos(x, y, z);
+    if (!level.getBlockState(pos).isAir()) level.setBlock(pos, air, 2);
+  }
+  return box.y1 - box.y0 + 1;
+};
+
 /** Removes a room at once (blocks only; mobs and items are removed by dgEndRun). */
 const dgClearRoom = (level, run, node) => {
   let box = dgClearBounds(run, node);
@@ -1241,12 +1561,12 @@ const dgClearRoom = (level, run, node) => {
  * Takes finished runs apart a little every tick (DG.cleanupBlocksPerTick). The jobs are saved, so a restart
  * goes on where it stopped; the run's slot is freed only when its rooms are gone.
  */
-const dgCleanupWork = (server) => {
+const dgCleanupWork = (server, until) => {
   let data = dgData(server);
   if (data.cleanups.length === 0) return;
   let level = server.getLevel(DG.dimension);
   let budget = DG.cleanupBlocksPerTick;
-  while (budget > 0 && data.cleanups.length > 0) {
+  while (budget > 0 && data.cleanups.length > 0 && Date.now() < until) {
     let job = data.cleanups[0];
     let node = job.run.map.nodes[job.node];
     if (!node) {
@@ -1256,14 +1576,22 @@ const dgCleanupWork = (server) => {
       continue;
     }
     let box = dgClearBounds(job.run, node);
-    if (job.x === null || job.x === undefined) job.x = box.x0;
+    if (job.x === null || job.x === undefined) {
+      job.x = box.x0;
+      job.z = box.z0;
+    }
+    if (job.z === undefined || job.z === null) job.z = box.z0;
     let done = false;
     dgStep("방 정리", () => {
-      budget -= dgClearSlice(level, box, job.x);
+      budget -= dgClearColumn(level, box, job.x, job.z);
       done = true;
     });
     if (!done) budget = 0;
-    job.x++;
+    job.z++;
+    if (job.z > box.z1) {
+      job.z = box.z0;
+      job.x++;
+    }
     if (job.x > box.x1) {
       job.node++;
       job.x = null;
@@ -1840,8 +2168,10 @@ const dgStart = (player, seed, theme) => {
     let p = dgPlayer(server, k);
     if (!p) return; // offline party members stay behind
     // registered in a run but not in the dungeon (a start that failed half way): let them go first
-    if (data.players[k] !== undefined && !dgIsDungeon(p.level)) dgDropPlayer(p, "leave");
-    if (data.players[k] !== undefined) problems.push(`${p.username}: 이미 던전 안에 있음`);
+    let waiting = data.players[k] !== undefined && data.runs[data.players[k]] && data.runs[data.players[k]].entered === false;
+    if (data.players[k] !== undefined && !waiting && !dgIsDungeon(p.level)) dgDropPlayer(p, "leave");
+    if (waiting) problems.push(`${p.username}: 던전 준비 중`);
+    else if (data.players[k] !== undefined) problems.push(`${p.username}: 이미 던전 안에 있음`);
     else if (dgIsDungeon(p.level)) problems.push(`${p.username}: 던전 차원 안에 있음`);
     else players.push(p);
   });
@@ -1880,17 +2210,10 @@ const dgStart = (player, seed, theme) => {
   data.runs[run.id] = run;
   players.forEach((p) => dgSetPlayerTag(server, p, dgPlayerTag(run), true));
   dgCreateBar(server, run);
-  let level = server.getLevel(DG.dimension);
-  try {
-    run.map.nodes.forEach((node) => dgBuildRoom(level, run, node));
-    dgEnterRoom(server, run, 0, players);
-  } catch (err) {
-    // never leave the players half in a run: undo it (the rooms built so far are taken apart)
-    console.error(`[FC6 Dungeon] 던전 시작 실패: ${err}`);
-    players.forEach((p) => dgSay(p, `던전을 만들지 못했습니다: ${err}`, "red"));
-    dgEndRun(server, run, "failed");
-    return 0;
-  }
+  // the rooms are built in the background (dgBuildWork); everyone goes in once the first one is up
+  run.built = {};
+  run.entered = false;
+  dgSave(server);
   return 1;
 };
 
@@ -1977,6 +2300,7 @@ const dgDropPlayer = (player, reason) => {
 
 /** Every 5 ticks for every run: cleared room? everyone in a door? countdown. */
 const dgUpdateRun = (server, run) => {
+  if (run.entered === false) return; // still building the first room
   let players = dgActivePlayers(server, run);
   if (players.length === 0) return; // everyone offline: the run waits
   let level = server.getLevel(DG.dimension);
@@ -2018,6 +2342,10 @@ const dgUpdateRun = (server, run) => {
   if (left > 0) {
     dgActionBarRun(server, run, `${n}/${n}명 입장 완료 — ${Math.ceil(left / 20)}초 후 출발`, "green");
     dgCountdowns[run.id] = left - 5;
+    return;
+  }
+  if (doors.some((d) => d.target !== -1 && !dgBuilt(run, d.target))) {
+    dgActionBarRun(server, run, "다음 방을 짓는 중... 잠시만 기다려 주세요", "yellow");
     return;
   }
   delete dgCountdowns[run.id];
@@ -2254,16 +2582,32 @@ const dgHandleDowned = (server) => {
   }
 };
 
+// Structure templates are read from the mod jars the first time they are used (a short freeze each): read
+// them all when the server has started instead.
+ServerEvents.loaded((e) => {
+  let manager = e.server.getStructureManager();
+  Object.keys(DG_ARENAS).forEach((key) => {
+    let arena = DG_ARENAS[key];
+    let ids = arena.pieces ? arena.pieces.map((p) => p[0]) : [arena.template];
+    ids.forEach((id) => dgStep(`구조물 ${id} 읽기`, () => manager.get($DgRL.parse(id))));
+  });
+});
+
 ServerEvents.tick((e) => {
   dgTicks++;
   let server = e.server;
   dgHandleDowned(server);
-  dgStep("던전 정리", () => dgCleanupWork(server));
+  // building first (players may be waiting), then taking finished runs apart, both within DG.workMsPerTick
+  let until = Date.now() + DG.workMsPerTick;
+  dgStep("던전 짓기", () => dgBuildWork(server, until));
+  dgStep("던전 정리", () => dgCleanupWork(server, until));
   let level = server.getLevel(DG.dimension);
   let all = dgData(server).runs;
   Object.keys(all).forEach((id) => {
-    if (all[id]) dgStep("경기장 짓기", () => dgArenaWork(level, all[id]));
+    // runs saved before background building still build their arena step by step
+    if (all[id] && !all[id].built) dgStep("경기장 짓기", () => dgArenaWork(level, all[id]));
   });
+  if (dgTicks % 2 === 0) dgStep("준비 표시", () => dgShowBuildProgress(server));
   if (dgTicks % 5 !== 0) return;
   let runs = dgData(server).runs;
   Object.keys(runs).forEach((id) => {
@@ -2331,6 +2675,7 @@ PlayerEvents.loggedIn((e) => {
   // died in the dungeon and the server stopped before the respawn: give things back now
   if (dgData(player.server).respawns[dgKey(player)] && player.isAlive()) dgRestoreAfterDeath(player.server, player);
   let run = dgRunOf(player);
+  if (run && run.entered === false) return; // goes in with the others once the first room is up
   if (run) {
     dgPlaceInRoom(player.server, player, run);
     dgSay(player, "던전으로 돌아왔습니다.", "yellow");
