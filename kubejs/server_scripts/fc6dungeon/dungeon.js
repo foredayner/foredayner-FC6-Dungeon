@@ -283,7 +283,7 @@ const DG_THEMES = {
   // A modern, clean kitchen: white tiles, quartz walls, counters with ovens and sinks along the walls.
   // Combat and elite rooms are "stations": a fixed group of mobs per room, named when the run walks in.
   // Elite = the same mob with {Elite:1b} (more health, bigger, glowing, its food's own trait);
-  // the apprentice chef is always elite by itself. The boss room is 20 high for the chef's quarter view.
+  // the apprentice chef is always elite by itself. The boss room is 30 high: the chef's phase 3 top view puts the camera about 23 above the floor.
   kitchen: {
     name: "주방",
     color: "yellow",
@@ -309,7 +309,7 @@ const DG_THEMES = {
     bossSize: 35, // the chef's kitchen is laid out around where he appears: the middle of the room
     bossMinions: 0, // weapons are off in the kitchen phase, so minions there could never be killed
     minions: [{ id: "cookingboss:potato_bug" }],
-    heights: { boss: 20 },
+    heights: { boss: 30 },
     counters: true,
     // kitchen presets: no balcony (the counters run along the walls), kitchen structures added
     presets: {
