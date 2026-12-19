@@ -50,7 +50,16 @@ const DG = {
     boss: "minecraft:chests/bastion_other",
     altar: "minecraft:chests/simple_dungeon",
   },
-  altarDamage: 6, // the blood altar event costs 3 hearts
+  altarDamage: 6, // (old runs only)
+  // events (see "Events" below)
+  springHealth: 0.3, // spring: max health +30% until the player leaves the dungeon
+  bloodHealth: 0.3, // blood altar: max health -30% until the player leaves; an extra reward when the run is cleared
+  challengeHealth: 0.5, // challenge altar: every enemy after it has +50% health; elite and boss rewards x2
+  gambleWin: 0.5, // gamble: two treasure chests, else one bad thing (gambleBad, weights in %)
+  gambleBad: { debuff: 60, weak: 15, normal: 10, elite: 8, kicked: 5, death: 2 },
+  gambleDebuffSeconds: 1800, // 30 minutes, ends when the player leaves the dungeon
+  gambleDebuffs: ["minecraft:slowness", "minecraft:weakness", "minecraft:poison", "minecraft:blindness", "minecraft:mining_fatigue", "minecraft:hunger"],
+  gambleMobs: { weak: 4, normal: 3, elite: 1 }, // times the party scale (mobsPerExtraPlayer); weak ones have half health
   // party
   maxPartySize: 4,
   inviteSeconds: 60, // an invite runs out after this
@@ -549,7 +558,7 @@ const dgGenerateMap = (seed, forceTheme) => {
         l: size, // along z
         // terrain preset of a combat or elite room (see DG_LAYOUTS; the theme decides which ones it uses)
         layout: type === "combat" || type === "elite" ? Math.floor(rng.next() * 1000) : null,
-        event: type === "event" ? rng.pick(["altar", "spring"]) : null,
+        event: type === "event" ? rng.pick(["spring", "altar", "challenge", "gamble"]) : null,
         next: [],
       });
       ids.push(nodes.length - 1);
@@ -1950,12 +1959,12 @@ const dgPopulate = (server, level, run, node, players) => {
     let hi = DG.combatCount[1];
     let base = lo + ((hi - lo) * node.column) / Math.max(1, DG.columns - 2);
     let count = Math.round(base * mobScale);
-    dgFillRoom(server, level, run, node, count, theme.squads, theme.combat);
+    dgSpawnScaled(level, run, node, dgChallengeScale(run), () => dgFillRoom(server, level, run, node, count, theme.squads, theme.combat));
     return false;
   }
   if (node.type === "elite") {
     let count = Math.round(DG.eliteCount * mobScale);
-    dgFillRoom(server, level, run, node, count, theme.eliteSquads, theme.elite);
+    dgSpawnScaled(level, run, node, dgChallengeScale(run), () => dgFillRoom(server, level, run, node, count, theme.eliteSquads, theme.elite));
     return false;
   }
   if (node.type === "boss") {
@@ -1976,25 +1985,59 @@ const dgPopulate = (server, level, run, node, players) => {
       : theme.bossCenter
       ? { x: o.x + Math.floor(node.w / 2) + 0.5, y: o.y + 1, z: o.z + Math.floor(node.l / 2) + 0.5 }
       : { x: o.x + Math.floor(node.w * 0.65) + 0.5, y: o.y + 1, z: o.z + Math.floor(node.l / 2) + 0.5 };
-    dgSummon(server, level, run, node, boss, `CustomName:'"${b.name}"',CustomNameVisible:1b,Glowing:1b`, center);
-    let minions = Math.round((theme.bossMinions === undefined ? DG.bossMinionCount : theme.bossMinions) * mobScale);
-    for (let i = 0; i < minions; i++) {
-      // in an arena the minions stand around the boss (the plain-room spots may be outside the arena floor)
-      let near = arena ? { x: center.x + (Math.random() < 0.5 ? -4 : 4), y: center.y, z: center.z + Math.floor(Math.random() * 9) - 4 } : null;
-      let minion = dgPickMob(theme.minions);
-      if (minion) dgSummon(server, level, run, node, minion, null, near);
-    }
+    dgSpawnScaled(level, run, node, dgChallengeScale(run), () => {
+      dgSummon(server, level, run, node, boss, `CustomName:'"${b.name}"',CustomNameVisible:1b,Glowing:1b`, center);
+      let minions = Math.round((theme.bossMinions === undefined ? DG.bossMinionCount : theme.bossMinions) * mobScale);
+      for (let i = 0; i < minions; i++) {
+        // in an arena the minions stand around the boss (the plain-room spots may be outside the arena floor)
+        let near = arena ? { x: center.x + (Math.random() < 0.5 ? -4 : 4), y: center.y, z: center.z + Math.floor(Math.random() * 9) - 4 } : null;
+        let minion = dgPickMob(theme.minions);
+        if (minion) dgSummon(server, level, run, node, minion, null, near);
+      }
+    });
     return false;
   }
   if (node.type === "treasure") {
     dgChest(server, run, node, DG.loot.treasure);
     return true;
   }
-  // event: an altar (blood for loot) or a spring (full heal) in the middle of the room, once per player
+  // event: its block in the middle of the room (see DG_EVENTS)
   let o = dgRoomOrigin(run, node);
-  let block = node.event === "altar" ? "minecraft:crying_obsidian" : "minecraft:water_cauldron[level=3]";
+  let block = (DG_EVENTS[node.event] || DG_EVENTS.spring).block;
   dgCommand(server, `setblock ${o.x + Math.floor(node.w / 2)} ${o.y + 1} ${o.z + Math.floor(node.l / 2)} ${block}`);
   return true;
+};
+
+/** The mobs a run has to fight are stronger after a challenge altar (run.challenge counts them). */
+const dgChallengeScale = (run) => 1 + DG.challengeHealth * (run.challenge || 0);
+
+const $DgAttributes = Java.loadClass("net.minecraft.world.entity.ai.attributes.Attributes");
+
+const dgEntityKey = (e) => String(dgTry(() => e.uuid) || dgTry(() => e.getStringUUID()));
+
+/** Runs spawn() and multiplies the health of the room's mobs it added by mult. */
+const dgSpawnScaled = (level, run, node, mult, spawn) => {
+  let tag = dgTag(run, node);
+  let before = {};
+  let list = level.getEntitiesOfClass($DgLiving, dgRoomBox(run, node));
+  for (let i = 0; i < list.size(); i++) before[dgEntityKey(list.get(i))] = true;
+  spawn();
+  if (Math.abs(mult - 1) < 0.001) return;
+  // summoned mobs show up in the entity lists a tick later
+  let scale = () => {
+    let now = level.getEntitiesOfClass($DgLiving, dgRoomBox(run, node));
+    for (let i = 0; i < now.size(); i++) {
+      let e = now.get(i);
+      if (before[dgEntityKey(e)] || !dgHasTag(e, tag)) continue;
+      before[dgEntityKey(e)] = true;
+      dgStep("체력 조정", () => {
+        let attr = e.getAttribute($DgAttributes.MAX_HEALTH);
+        attr.setBaseValue(Math.max(1, Math.round(attr.getBaseValue() * mult)));
+        e.setHealth(e.getMaxHealth());
+      });
+    }
+  };
+  if (dgTry(() => level.getServer().scheduleInTicks(2, scale)) === null) scale();
 };
 
 
@@ -2189,12 +2232,8 @@ const dgEnterRoom = (server, run, nodeId, players) => {
   dgSave(server);
   dgActionBarRun(server, run, `${node.column + 1}번째 방: ${DG_TYPE[node.type].name}`, DG_TYPE[node.type].color);
   if (node.type === "event") {
-    dgTellRun(
-      server,
-      run,
-      node.event === "altar" ? "피의 제단: 우클릭하면 체력을 바치고 보상을 받습니다(한 사람당 한 번)." : "회복의 샘: 우클릭하면 체력이 모두 회복됩니다(한 사람당 한 번).",
-      "aqua"
-    );
+    let ev = DG_EVENTS[node.event] || DG_EVENTS.spring;
+    dgTellRun(server, run, `${ev.name}: ${ev.help}`, "aqua");
   }
   if (peaceful) dgOpenDoors(server, run);
 };
@@ -2209,12 +2248,21 @@ const dgOpenDoors = (server, run) => {
     for (let dz = 0; dz < 2; dz++) for (let y = o.y + 1; y <= o.y + 3; y++) dgSet(level, door.x, y, door.z + dz, "minecraft:air");
   });
   if (node.type === "elite") dgChest(server, run, node, DG.loot.elite);
+  if ((node.type === "elite" || node.type === "boss") && run.challenge) {
+    // challenge altars: the reward once more for every altar used, straight into every player's inventory
+    let table = node.type === "elite" ? DG.loot.elite : DG.loot.boss;
+    dgActivePlayers(server, run).forEach((p) => {
+      for (let i = 0; i < run.challenge; i++) server.runCommandSilent(`loot give ${p.username} loot ${table}`);
+      dgSay(p, `도전의 제단: 보상을 ${run.challenge}번 더 받았습니다.`, "gold");
+    });
+  }
   if (node.type === "boss") {
     dgChest(server, run, node, DG.loot.boss);
     dgTellRun(server, run, `보스를 쓰러뜨렸습니다! 보상을 챙기고 모두 ${dgArenaOf(run, node) ? "에메랄드" : "동쪽의"} 귀환 문으로 들어가세요.`, "gold");
-  } else if (node.type === "combat" || node.type === "elite") {
+  } else if (node.type === "combat" || node.type === "elite" || (node.type === "event" && run.gambleFight)) {
     dgTellRun(server, run, "방을 정리했습니다. 동쪽 문이 열렸습니다. 모두 문에 들어가면 출발합니다.", "green");
   }
+  delete run.gambleFight;
   dgSave(server);
 };
 
@@ -2286,6 +2334,7 @@ const dgStart = (player, seed, theme) => {
 
 /** Sends one player home (where they came from). */
 const dgSendHome = (server, player, run) => {
+  dgStep("이벤트 효과 해제", () => dgClearEventEffects(server, player));
   let home = run.homes[dgKey(player)];
   let level = home ? server.getLevel(home.dimension) : null;
   if (!home || !level) {
@@ -2309,6 +2358,14 @@ const dgEndRun = (server, run, reason) => {
   members.forEach((key) => {
     let p = dgPlayer(server, key);
     if (!p) return;
+    let blood = run.blood ? run.blood[key] || 0 : 0;
+    if (reason === "cleared" && blood > 0) {
+      dgStep("피의 제단 보상", () => {
+        for (let i = 0; i < blood; i++) server.runCommandSilent(`loot give ${p.username} loot ${DG.loot.boss}`);
+        dgSay(p, `피의 제단: 클리어 보상을 ${blood}번 더 받았습니다.`, "dark_red");
+      });
+    }
+    dgStep("이벤트 효과 해제", () => dgClearEventEffects(server, p));
     dgStep("귀환", () => {
       if (dgIsDungeon(p.level) && p.isAlive()) {
         dgSendHome(server, p, run);
@@ -2460,6 +2517,7 @@ const dgKeepOnDeath = (server, player, home) => {
 const dgRestoreAfterDeath = (server, player) => {
   let data = dgData(server);
   let key = dgKey(player);
+  dgStep("이벤트 효과 해제", () => dgClearEventEffects(server, player));
   let record = data.respawns[key];
   if (!record) return;
   delete data.respawns[key];
@@ -2687,6 +2745,165 @@ ServerEvents.tick((e) => {
   });
 });
 
+// =====================================================================================================
+// Events. The block in the middle of an event room, right-clicked:
+//   spring     full heal, max health +30% (DG.springHealth) until you leave the dungeon; once per player
+//   altar      blood altar: max health -30% until you leave, one more boss reward when the run is cleared
+//   challenge  every enemy after it +50% health, elite and boss rewards once more; once per room (anyone)
+//   gamble     two treasure chests (50%) or something bad: a debuff for 30 minutes, enemies, thrown out of
+//              the dungeon, or knocked out; once per player
+// Max health changes are one attribute modifier (fc6dungeon:event_hp) and the gamble's debuffs are written
+// down (data.debuffs), so both go away whenever the player leaves the dungeon (dgClearEventEffects).
+// =====================================================================================================
+
+const DG_EVENTS = {
+  spring: { name: "회복의 샘", block: "minecraft:water_cauldron[level=3]", help: "우클릭하면 체력이 모두 회복되고, 던전에서 나갈 때까지 최대 체력이 30% 늘어납니다(한 사람당 한 번)." },
+  altar: { name: "피의 제단", block: "minecraft:crying_obsidian", help: "우클릭하면 던전에서 나갈 때까지 최대 체력이 30% 줄고, 클리어하면 보상을 하나 더 받습니다(한 사람당 한 번)." },
+  challenge: { name: "도전의 제단", block: "minecraft:lodestone", help: "우클릭하면 앞으로 나오는 모든 적의 체력이 50% 늘고, 정예·보스 보상을 한 번 더 받습니다(누구든 한 번)." },
+  gamble: { name: "도박대", block: "minecraft:raw_gold_block", help: "우클릭하면 반반 확률로 보물 상자 2개, 아니면 나쁜 일이 일어납니다(한 사람당 한 번)." },
+};
+
+const DG_HP_MODIFIER = "fc6dungeon:event_hp";
+
+/** Sets a player's event max health change: springs x1.3 each, blood altars x0.7 each. */
+const dgApplyEventHealth = (server, player, run) => {
+  let key = dgKey(player);
+  let hp = (run.hp && run.hp[key]) || { spring: 0, blood: 0 };
+  let factor = Math.pow(1 + DG.springHealth, hp.spring) * Math.pow(1 - DG.bloodHealth, hp.blood);
+  server.runCommandSilent(`attribute ${player.username} minecraft:generic.max_health modifier remove ${DG_HP_MODIFIER}`);
+  if (Math.abs(factor - 1) > 0.001) {
+    server.runCommandSilent(`attribute ${player.username} minecraft:generic.max_health modifier add ${DG_HP_MODIFIER} ${Math.round((factor - 1) * 1000) / 1000} add_multiplied_total`);
+  }
+  if (player.getHealth() > player.getMaxHealth()) player.setHealth(player.getMaxHealth());
+};
+
+/** Leaving the dungeon: event max health back to normal, the gamble's debuffs gone. */
+const dgClearEventEffects = (server, player) => {
+  server.runCommandSilent(`attribute ${player.username} minecraft:generic.max_health modifier remove ${DG_HP_MODIFIER}`);
+  if (player.getHealth() > player.getMaxHealth()) player.setHealth(player.getMaxHealth());
+  let data = dgData(server);
+  let key = dgKey(player);
+  let list = data.debuffs ? data.debuffs[key] : null;
+  if (!list) return;
+  list.forEach((id) => server.runCommandSilent(`effect clear ${player.username} ${id}`));
+  delete data.debuffs[key];
+  dgSave(server);
+};
+
+const dgPickWeighted = (weights) => {
+  let total = 0;
+  Object.keys(weights).forEach((k) => (total += weights[k]));
+  let r = Math.random() * total;
+  let keys = Object.keys(weights);
+  for (let i = 0; i < keys.length; i++) {
+    r -= weights[keys[i]];
+    if (r < 0) return keys[i];
+  }
+  return keys[keys.length - 1];
+};
+
+/** Closes the room's doors again (the gamble's enemies): they open when the room is clear. */
+const dgCloseDoors = (server, run, node) => {
+  let level = server.getLevel(DG.dimension);
+  let o = dgRoomOrigin(run, node);
+  run.open = false;
+  delete dgCountdowns[run.id];
+  dgDoors(run, node).forEach((door) => {
+    for (let dz = 0; dz < 2; dz++) for (let y = o.y + 1; y <= o.y + 3; y++) dgSet(level, door.x, y, door.z + dz, "minecraft:iron_bars");
+  });
+};
+
+/** The gamble's enemies: kind weak / normal / elite, more for a party. */
+const dgGambleMobs = (server, run, node, kind) => {
+  let level = server.getLevel(DG.dimension);
+  let theme = dgTheme(run);
+  let count = Math.max(1, Math.round(DG.gambleMobs[kind] * dgScale(dgActivePlayers(server, run).length, DG.mobsPerExtraPlayer)));
+  let list = kind === "elite" ? theme.elite : theme.combat;
+  let mult = dgChallengeScale(run) * (kind === "weak" ? 0.5 : 1);
+  dgSpawnScaled(level, run, node, mult, () => {
+    for (let i = 0; i < count; i++) {
+      let mob = dgPickMob(list);
+      if (mob) dgSummon(server, level, run, node, mob, null, null);
+    }
+  });
+  run.gambleFight = true;
+  dgCloseDoors(server, run, node);
+};
+
+/** A right click on an event room's block. */
+const dgUseEvent = (player, run, node) => {
+  let server = player.server;
+  let key = dgKey(player);
+  let kind = DG_EVENTS[node.event] ? node.event : "spring";
+  let ev = DG_EVENTS[kind];
+  if (kind === "challenge") {
+    run.challengeUsed = run.challengeUsed || {};
+    if (run.challengeUsed[node.id]) {
+      player.setStatusMessage(dgText("이미 누군가 사용했습니다.", "gray"));
+      return;
+    }
+    run.challengeUsed[node.id] = true;
+    run.challenge = (run.challenge || 0) + 1;
+    dgTellRun(server, run, `${player.username}님이 도전의 제단을 썼습니다. 앞으로 나오는 적의 체력 +${Math.round(DG.challengeHealth * 100 * run.challenge)}%, 정예·보스 보상 ${run.challenge + 1}배.`, "gold");
+    dgSave(server);
+    return;
+  }
+  if (run.eventUsed[key] === node.id) {
+    player.setStatusMessage(dgText("이미 사용했습니다.", "gray"));
+    return;
+  }
+  run.eventUsed[key] = node.id;
+  run.hp = run.hp || {};
+  if (kind === "spring") {
+    run.hp[key] = run.hp[key] || { spring: 0, blood: 0 };
+    run.hp[key].spring++;
+    dgApplyEventHealth(server, player, run);
+    // the new max health counts from the next tick on
+    let heal = () => player.setHealth(player.getMaxHealth());
+    if (dgTry(() => server.scheduleInTicks(2, heal)) === null) heal();
+    dgSay(player, `샘물을 마시고 체력이 모두 회복되었습니다. 최대 체력 +${Math.round(DG.springHealth * 100)}% (던전에서 나가면 사라짐)`, "aqua");
+  } else if (kind === "altar") {
+    run.hp[key] = run.hp[key] || { spring: 0, blood: 0 };
+    run.hp[key].blood++;
+    run.blood = run.blood || {};
+    run.blood[key] = (run.blood[key] || 0) + 1;
+    dgApplyEventHealth(server, player, run);
+    dgSay(player, `제단이 피를 받아들였습니다. 최대 체력 -${Math.round(DG.bloodHealth * 100)}%, 클리어하면 보상을 하나 더 받습니다.`, "dark_red");
+  } else if (kind === "gamble") {
+    dgGamble(server, player, run, node);
+  }
+  dgSave(server);
+};
+
+const dgGamble = (server, player, run, node) => {
+  let name = player.username;
+  if (Math.random() < DG.gambleWin) {
+    for (let i = 0; i < 2; i++) server.runCommandSilent(`loot give ${name} loot ${DG.loot.treasure}`);
+    dgTellRun(server, run, `${name}님이 도박에서 이겨 보물 상자 2개를 받았습니다!`, "gold");
+    return;
+  }
+  let bad = dgPickWeighted(DG.gambleBad);
+  if (bad === "debuff") {
+    let id = DG.gambleDebuffs[Math.floor(Math.random() * DG.gambleDebuffs.length)];
+    server.runCommandSilent(`effect give ${name} ${id} ${DG.gambleDebuffSeconds} 0`);
+    let data = dgData(server);
+    data.debuffs = data.debuffs || {};
+    let key = dgKey(player);
+    data.debuffs[key] = data.debuffs[key] || [];
+    if (data.debuffs[key].indexOf(id) < 0) data.debuffs[key].push(id);
+    dgTellRun(server, run, `${name}님이 도박에서 졌습니다: 저주(${Math.round(DG.gambleDebuffSeconds / 60)}분, 던전에서 나가면 풀림)`, "red");
+  } else if (bad === "weak" || bad === "normal" || bad === "elite") {
+    dgTellRun(server, run, `${name}님이 도박에서 졌습니다: ${bad === "weak" ? "약한 적" : bad === "normal" ? "적" : "정예 적"}이 나타났습니다! 모두 쓰러뜨려야 문이 열립니다.`, "red");
+    dgGambleMobs(server, run, node, bad);
+  } else if (bad === "kicked") {
+    dgTellRun(server, run, `${name}님이 도박에서 졌습니다: 던전 밖으로 쫓겨납니다!`, "red");
+    dgDropPlayer(player, "leave");
+  } else {
+    dgTellRun(server, run, `${name}님이 도박에서 졌습니다: 쓰러졌습니다!`, "dark_red");
+    dgDropPlayer(player, "downed");
+  }
+};
+
 // Events: the altar and the spring work once per player.
 BlockEvents.rightClicked((e) => {
   const { player, block, level, hand } = e;
@@ -2697,23 +2914,8 @@ BlockEvents.rightClicked((e) => {
   if (node.type !== "event") return;
   let o = dgRoomOrigin(run, node);
   if (block.x !== o.x + Math.floor(node.w / 2) || block.y !== o.y + 1 || block.z !== o.z + Math.floor(node.l / 2)) return;
+  dgStep("이벤트", () => dgUseEvent(player, run, node));
   e.cancel();
-  let key = dgKey(player);
-  if (run.eventUsed[key] === node.id) {
-    player.setStatusMessage(dgText("이미 사용했습니다.", "gray"));
-    return;
-  }
-  run.eventUsed[key] = node.id;
-  let server = player.server;
-  if (node.event === "altar") {
-    server.runCommandSilent(`damage ${player.username} ${DG.altarDamage} minecraft:magic`);
-    server.runCommandSilent(`loot give ${player.username} loot ${DG.loot.altar}`);
-    dgSay(player, "제단이 피를 받아들이고 보상을 내렸습니다.", "dark_red");
-  } else {
-    server.runCommandSilent(`effect give ${player.username} minecraft:instant_health 1 10 true`);
-    dgSay(player, "샘물을 마시고 체력이 모두 회복되었습니다.", "aqua");
-  }
-  dgSave(server);
 });
 
 // The rooms cannot be broken (except in creative).
@@ -2753,6 +2955,8 @@ PlayerEvents.loggedIn((e) => {
     dgSay(player, "던전으로 돌아왔습니다.", "yellow");
     return;
   }
+  // not in a run any more (the run ended while they were away): event max health and debuffs go
+  dgStep("이벤트 효과 해제", () => dgClearEventEffects(player.server, player));
   if (!dgIsDungeon(player.level)) return;
   dgToWorldSpawn(player.server, player);
 });
