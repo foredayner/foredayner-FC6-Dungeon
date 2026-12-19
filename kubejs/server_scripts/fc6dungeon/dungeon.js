@@ -303,7 +303,10 @@ const DG_THEMES = {
       { name: "버섯 저장고", mobs: ["shroom_cow*", "lettuce_enderman*"] },
     ],
     bosses: [{ id: "cookingboss:chef_boss", name: "파멸의 셰프", health: 300 }],
-    bossCenter: true, // the chef's kitchen is laid out around where he appears: the middle of the room
+    bossCenter: true,
+    // CookingBoss 1.1: phase 2 kitchen with its walkway is 21 x 21, the phase 3 frost field 33 x 33 (31 across
+    // plus its ice wall), all around the chef: a 35 room (33 inside) holds both without touching the walls
+    bossSize: 35, // the chef's kitchen is laid out around where he appears: the middle of the room
     bossMinions: 0, // weapons are off in the kitchen phase, so minions there could never be killed
     minions: [{ id: "cookingboss:potato_bug" }],
     heights: { boss: 20 },
@@ -579,6 +582,14 @@ const dgGenerateMap = (seed, forceTheme) => {
   let forced = forceTheme || DG.theme;
   let theme = forced && DG_THEMES[forced] ? forced : DG_THEME_KEYS[themeRng.int(DG_THEME_KEYS.length)];
   let boss = themeRng.int(DG_THEMES[theme].bosses.length);
+  // a theme can want a bigger boss room (the kitchen: the chef's 31-wide frost field)
+  let bossSize = DG_THEMES[theme].bossSize;
+  if (bossSize) nodes.forEach((n) => {
+    if (n.type === "boss") {
+      n.w = bossSize;
+      n.l = bossSize;
+    }
+  });
   return { seed: seed, theme: theme, boss: boss, nodes: nodes, columns: columns };
 };
 
